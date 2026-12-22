@@ -100,8 +100,6 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.MainViewModel
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 
 enum class MvDestination(
     val route: String,
@@ -217,7 +215,7 @@ fun MvNavApp(viewModel: MainViewModel) {
     }
 
     val handleAdminSignOut: () -> Unit = {
-        signOutWithCleanup(credentialManager = credentialManager, scope = scope)
+        signOutWithCleanup(context = context, credentialManager = credentialManager, scope = scope)
         viewModel.notifyMessage("Admin account signed out")
     }
 

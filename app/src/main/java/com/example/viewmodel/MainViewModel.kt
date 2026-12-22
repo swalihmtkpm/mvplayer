@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -48,15 +49,17 @@ data class AdminUiState(
 
 class MainViewModel(
     appContext: Context,
-    private val auth: FirebaseAuth,
-    private val cloudRepository: CloudCatalogRepository,
+    private val auth: FirebaseAuth?,
+    private val cloudRepository: CloudCatalogRepository?,
     private val localRepository: MvPlayerRepository
 ) : ViewModel() {
 
+    val isCloudConfigured: Boolean = auth != null && cloudRepository != null
+
     val playbackEngine: PlaybackEngine = PlaybackEngineHolder.get(appContext)
 
-    val adminUser: StateFlow<FirebaseUser?> = auth.authStateFlow()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), auth.currentUser)
+    val adminUser: StateFlow<FirebaseUser?> = (auth?.authStateFlow() ?: flowOf(null))
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), auth?.currentUser)
 
     fun isVerifiedCloudAdmin(user: FirebaseUser?): Boolean {
         return user?.email.equals(ADMIN_EMAIL, ignoreCase = true) && user?.isEmailVerified == true
@@ -80,23 +83,30 @@ class MainViewModel(
     private val _events = MutableSharedFlow<String>()
     val events: SharedFlow<String> = _events.asSharedFlow()
 
-    private val cloudTracksFlow = cloudRepository.observeCatalogTracks()
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val root = firestoreError ?: error
-            Log.w(TAG, "Error observing public cloud catalog", root)
-            _catalogError.value = root.message ?: "Unable to sync catalog right now"
-            emit(emptyList<CloudTrack>())
-        }
+    private val cloudTracksFlow = if (cloudRepository != null) {
+        cloudRepository.observeCatalogTracks()
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val root = firestoreError ?: error
+                Log.w(TAG, "Error observing public cloud catalog", root)
+                _catalogError.value = root.message ?: "Unable to sync catalog right now"
+                emit(emptyList<CloudTrack>())
+            }
+    } else {
+        _catalogError.value = "Cloud config missing in this APK. Add GOOGLE_SERVICES_JSON secret in GitHub and rebuild to sync your cloud library."
+        flowOf(emptyList<CloudTrack>())
+    }
 
     val allTracks: StateFlow<List<TrackItem>> = combine(
         cloudTracksFlow,
         localRepository.offlineDownloads
     ) { cloudTracks, downloads ->
-        _catalogError.value = null
+        if (cloudRepository != null) {
+            _catalogError.value = null
+        }
         val downloadMap = downloads.associateBy { it.trackId }
         cloudTracks.map { cloud ->
             val dl = downloadMap[cloud.id]
@@ -377,13 +387,19 @@ class MainViewModel(
 
     fun addCloudTrackFromAdmin(title: String, streamUrl: String, isVideo: Boolean, onSuccess: () -> Unit) {
         if (!_adminState.value.isUnlocked) return
-        if (!isVerifiedCloudAdmin(auth.currentUser)) {
+        val repo = cloudRepository
+        val firebaseAuth = auth
+        if (repo == null || firebaseAuth == null) {
+            emitMessage("Cloud is not connected in this APK. Add GOOGLE_SERVICES_JSON secret on GitHub and rebuild.")
+            return
+        }
+        if (!isVerifiedCloudAdmin(firebaseAuth.currentUser)) {
             emitMessage("Sign in as Admin ($ADMIN_EMAIL) inside this panel to publish tracks.")
             return
         }
         viewModelScope.launch {
             _adminState.update { it.copy(isSaving = true) }
-            cloudRepository.addCloudTrack(title, streamUrl, isVideo)
+            repo.addCloudTrack(title, streamUrl, isVideo)
                 .onSuccess {
                     emitMessage(
                         if (isVideo) "Published HD MP4 permanently: ${title.trim()}"
@@ -405,12 +421,18 @@ class MainViewModel(
 
     fun deleteCloudTrackFromAdmin(track: TrackItem) {
         if (!_adminState.value.isUnlocked) return
-        if (!isVerifiedCloudAdmin(auth.currentUser)) {
+        val repo = cloudRepository
+        val firebaseAuth = auth
+        if (repo == null || firebaseAuth == null) {
+            emitMessage("Cloud is not connected in this APK. Add GOOGLE_SERVICES_JSON secret on GitHub and rebuild.")
+            return
+        }
+        if (!isVerifiedCloudAdmin(firebaseAuth.currentUser)) {
             emitMessage("Sign in as Admin ($ADMIN_EMAIL) inside this panel to delete tracks.")
             return
         }
         viewModelScope.launch {
-            cloudRepository.deleteCloudTrack(track.id)
+            repo.deleteCloudTrack(track.id)
                 .onSuccess {
                     playbackEngine.handleTrackDeleted(track.id)
                     localRepository.removeOfflineDownload(track.id)

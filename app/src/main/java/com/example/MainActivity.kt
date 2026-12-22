@@ -2,6 +2,7 @@ package com.example
 
 import android.graphics.Color
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -19,6 +20,7 @@ import com.example.navigation.MvNavApp
 import com.example.ui.theme.MvPlayerTheme
 import com.example.viewmodel.MainViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
@@ -37,19 +39,45 @@ class MainActivity : ComponentActivity() {
                             val app = checkNotNull(this[APPLICATION_KEY]) {
                                 "APPLICATION_KEY missing from CreationExtras"
                             }
-                            val databaseId = app.getString(R.string.firestore_database_id)
-                            val firestore = FirebaseFirestore.getInstance(databaseId)
-                            val auth = Firebase.auth
+                            val firebaseReady = runCatching {
+                                FirebaseApp.getApps(app).isNotEmpty() ||
+                                    FirebaseApp.initializeApp(app) != null
+                            }.getOrElse { e ->
+                                Log.w(TAG, "Firebase not initialized in this APK: ${e.message}")
+                                false
+                            }
+
+                            val databaseId = runCatching {
+                                app.getString(R.string.firestore_database_id)
+                            }.getOrNull()
+
+                            val firestore = if (firebaseReady && !databaseId.isNullOrBlank()) {
+                                runCatching { FirebaseFirestore.getInstance(databaseId) }
+                                    .onFailure { Log.w(TAG, "Firestore init failed: ${it.message}") }
+                                    .getOrNull()
+                            } else {
+                                null
+                            }
+
+                            val auth = if (firebaseReady) {
+                                runCatching { Firebase.auth }
+                                    .onFailure { Log.w(TAG, "FirebaseAuth init failed: ${it.message}") }
+                                    .getOrNull()
+                            } else {
+                                null
+                            }
+
                             val roomDb = MvPlayerDatabase.getInstance(app)
                             val localRepo = MvPlayerRepository(
                                 dao = roomDb.mvPlayerDao(),
                                 storage = MediaFileStorage(app),
                                 mixerPreferences = MixerPreferences(app)
                             )
-                            val cloudRepo = CloudCatalogRepository(
-                                db = firestore,
-                                auth = auth
-                            )
+                            val cloudRepo = if (firestore != null && auth != null) {
+                                CloudCatalogRepository(db = firestore, auth = auth)
+                            } else {
+                                null
+                            }
                             MainViewModel(
                                 appContext = app,
                                 auth = auth,
@@ -62,5 +90,9 @@ class MainActivity : ComponentActivity() {
                 MvNavApp(viewModel = viewModel)
             }
         }
+    }
+
+    companion object {
+        private const val TAG = "MainActivity"
     }
 }

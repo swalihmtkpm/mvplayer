@@ -125,12 +125,13 @@ class MvPlaybackService : Service() {
             }
             else -> {
                 val st = engine.state.value
-                if (st.currentTrack != null) {
+                val track = st.currentTrack
+                if (track != null) {
                     updateSessionAndNotification(
                         NotificationSnapshot(
-                            trackId = st.currentTrack.id,
-                            title = st.currentTrack.title,
-                            isVideo = st.currentTrack.isVideo,
+                            trackId = track.id,
+                            title = track.title,
+                            isVideo = track.isVideo,
                             isPlaying = st.isPlaying,
                             isBuffering = st.isBuffering,
                             durationMs = st.durationMs,
@@ -140,6 +141,8 @@ class MvPlaybackService : Service() {
                             boostPercent = st.boostActivePercent
                         )
                     )
+                } else {
+                    stopForegroundAndSelf()
                 }
             }
         }
@@ -383,14 +386,14 @@ class MvPlaybackService : Service() {
 
     private fun loadLogoBitmap(): Bitmap? {
         return runCatching {
-            val raw = BitmapFactory.decodeResource(resources, R.drawable.mv_player_logo)
+            val raw = BitmapFactory.decodeResource(resources, R.drawable.mv_player_logo) ?: return null
             Bitmap.createScaledBitmap(raw, 256, 256, true)
         }.getOrNull()
     }
 
     private fun stopForegroundAndSelf() {
         isForegroundStarted = false
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
 
