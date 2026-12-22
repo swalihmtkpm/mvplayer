@@ -87,12 +87,36 @@ jobs:
           gradle-version: "9.3.1"
 
       - name: Build MV PLAYER APK
+        shell: bash
         run: |
+          set -o pipefail
+          {
+            echo "### Pre-build checks"
+            echo "- gradlew present: $([ -f gradlew ] && echo yes || echo no)"
+            echo "- gradle-wrapper.jar present: $([ -f gradle/wrapper/gradle-wrapper.jar ] && echo yes || echo no)"
+            echo "- app/google-services.json present: $([ -f app/google-services.json ] && echo yes || echo no)"
+            echo "- firebase_applet_config.xml present: $([ -f app/src/main/res/values/firebase_applet_config.xml ] && echo yes || echo no)"
+            echo "- android-37.0 platform present: $([ -d "${ANDROID_HOME}/platforms/android-37.0" ] && echo yes || echo no)"
+            echo "- build-tools 37.0.0 present: $([ -d "${ANDROID_HOME}/build-tools/37.0.0" ] && echo yes || echo no)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
           if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x gradlew
-            ./gradlew :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.configuration-cache=false
+            BUILD_CMD="./gradlew :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.configuration-cache=false"
           else
-            gradle :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.configuration-cache=false
+            BUILD_CMD="gradle :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.configuration-cache=false"
+          fi
+
+          if ! $BUILD_CMD 2>&1 | tee gradle-build.log; then
+            {
+              echo "### Gradle Build Error"
+              echo '```text'
+              grep -nE "FAILURE:|What went wrong:|e: file:|Could not|ERROR:|Exception:" gradle-build.log | head -n 40 || true
+              echo "--- Last 40 lines ---"
+              tail -n 40 gradle-build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
 
       - name: Rename APK artifact
