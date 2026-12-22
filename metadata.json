@@ -1,0 +1,6 @@
+{
+  "name": "MV PLAYER",
+  "description": "High-quality Islamic nasheed audio and HD MP4 video player with offline downloads, playlists, 5-band mixer, 300% volume boost, and passcode-protected admin panel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
