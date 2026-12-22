@@ -1,0 +1,119 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email == 'sabithvy10@gmail.com' &&
+         request.auth.token.email_verified == true)
+      );
+    }
+
+    function isValidTrack(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.mediaType in ['AUDIO', 'VIDEO'] &&
+             data.streamUrl is string && data.streamUrl.size() >= 10 && data.streamUrl.size() <= 2048 &&
+             data.streamUrl.matches('^https://.*') &&
+             data.accentIndex is int && data.accentIndex >= 0 && data.accentIndex <= 5 &&
+             data.visibility == 'catalog' &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPlaylist(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.trackIds is list && data.trackIds.size() <= 200 &&
+             (data.trackIds.size() == 0 || data.trackIds[0] is string) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Database-backed admin records (read own only; managed server-side / console)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isOwner(adminId);
+      allow list, create, update, delete: if false;
+    }
+
+    // Shared MV PLAYER nasheed audio & HD MP4 catalog:
+    // Public read of catalog items (no PII) so listeners see admin uploads immediately without login.
+    // All writes strictly require verified admin authentication.
+    match /tracks/{trackId} {
+      allow get: if isValidId(trackId) && existing().visibility == 'catalog';
+      allow list: if resource.data.visibility == 'catalog';
+
+      allow create: if isSignedIn() &&
+                       isValidId(trackId) &&
+                       isValidTrack(incoming()) &&
+                       isAdmin() &&
+                       incoming().createdByUid == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'title', 'mediaType', 'streamUrl', 'accentIndex',
+                         'visibility', 'createdByUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'title', 'mediaType', 'streamUrl', 'accentIndex',
+                         'visibility', 'createdByUid', 'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isSignedIn() &&
+                       isValidId(trackId) &&
+                       isValidTrack(incoming()) &&
+                       isAdmin() &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().visibility == existing().visibility &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'mediaType', 'streamUrl', 'accentIndex', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && isValidId(trackId) && isAdmin();
+    }
+
+    // Private per-user cloud-synced playlists (retained for owner isolation)
+    match /users/{userId}/playlists/{playlistId} {
+      allow get: if isOwner(userId) && isValidId(playlistId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(playlistId) &&
+                       isValidPlaylist(incoming()) &&
+                       incoming().keys().hasAll(['name', 'trackIds', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'trackIds', 'createdAt', 'updatedAt']);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(playlistId) &&
+                       isValidPlaylist(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'trackIds', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(playlistId);
+    }
+  }
+}

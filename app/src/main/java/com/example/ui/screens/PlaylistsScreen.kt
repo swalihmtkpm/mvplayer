@@ -55,8 +55,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.model.PlaylistWithTracks
-import com.example.data.model.TrackEntity
+import com.example.data.model.PlaylistUiItem
+import com.example.data.model.TrackItem
 import com.example.ui.components.NasheedArtTile
 import com.example.ui.theme.CardStroke
 import com.example.ui.theme.DangerCoral
@@ -75,41 +75,43 @@ import com.example.util.Formatters
 
 @Composable
 fun PlaylistsScreen(
-    playlists: List<PlaylistWithTracks>,
-    currentTrackId: Long?,
+    playlists: List<PlaylistUiItem>,
+    currentTrackId: String?,
     isPlaying: Boolean,
     onCreatePlaylist: (String) -> Unit,
-    onRenamePlaylist: (Long, String) -> Unit,
-    onDeletePlaylist: (Long) -> Unit,
-    onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
-    onRemoveTrackFromPlaylist: (Long, Long) -> Unit,
-    onDownloadAllOffline: (List<TrackEntity>) -> Unit,
+    onRenamePlaylist: (String, String) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
+    onPlayTrack: (TrackItem, List<TrackItem>) -> Unit,
+    onRemoveTrackFromPlaylist: (PlaylistUiItem, String) -> Unit,
+    onDownloadAllOffline: (List<TrackItem>) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedPlaylistId by remember { mutableStateOf<Long?>(null) }
+    var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
-    var renameTarget by remember { mutableStateOf<PlaylistWithTracks?>(null) }
-    var deleteTarget by remember { mutableStateOf<PlaylistWithTracks?>(null) }
+    var renameTarget by remember { mutableStateOf<PlaylistUiItem?>(null) }
+    var deleteTarget by remember { mutableStateOf<PlaylistUiItem?>(null) }
 
-    val selectedPlaylist = playlists.find { it.playlist.id == selectedPlaylistId }
+    val selectedPlaylist = playlists.find { it.id == selectedPlaylistId }
 
     if (selectedPlaylist != null) {
         BackHandler { selectedPlaylistId = null }
         PlaylistDetailView(
-            playlistWithTracks = selectedPlaylist,
+            playlist = selectedPlaylist,
             currentTrackId = currentTrackId,
             isPlaying = isPlaying,
             onBack = { selectedPlaylistId = null },
             onRename = { renameTarget = selectedPlaylist },
             onDelete = { deleteTarget = selectedPlaylist },
             onPlayAll = {
-                selectedPlaylist.tracks.firstOrNull()?.let { first ->
-                    onPlayTrack(first, selectedPlaylist.tracks)
+                val downloaded = selectedPlaylist.tracks.filter { it.isDownloaded }
+                val target = downloaded.firstOrNull() ?: selectedPlaylist.tracks.firstOrNull()
+                if (target != null) {
+                    onPlayTrack(target, downloaded.ifEmpty { selectedPlaylist.tracks })
                 }
             },
             onDownloadAll = { onDownloadAllOffline(selectedPlaylist.tracks) },
             onPlayTrack = { track -> onPlayTrack(track, selectedPlaylist.tracks) },
-            onRemoveTrack = { track -> onRemoveTrackFromPlaylist(selectedPlaylist.playlist.id, track.id) },
+            onRemoveTrack = { track -> onRemoveTrackFromPlaylist(selectedPlaylist, track.id) },
             modifier = modifier
         )
     } else {
@@ -214,13 +216,13 @@ fun PlaylistsScreen(
                     contentPadding = PaddingValues(bottom = 140.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(playlists, key = { it.playlist.id }) { item ->
+                    items(playlists, key = { it.id }) { item ->
                         val offlineCount = item.tracks.count { it.isDownloaded }
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("playlist_card_${item.playlist.id}")
-                                .clickable { selectedPlaylistId = item.playlist.id },
+                                .testTag("playlist_card_${item.id}")
+                                .clickable { selectedPlaylistId = item.id },
                             shape = RoundedCornerShape(18.dp),
                             color = MidnightSurface,
                             border = BorderStroke(1.dp, CardStroke)
@@ -232,14 +234,14 @@ fun PlaylistsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 NasheedArtTile(
-                                    accentIndex = item.playlist.id.toInt(),
+                                    accentIndex = item.id.hashCode(),
                                     isVideo = false,
                                     modifier = Modifier.size(56.dp)
                                 )
                                 Spacer(modifier = Modifier.width(14.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = item.playlist.name,
+                                        text = item.name,
                                         style = MaterialTheme.typography.titleMedium,
                                         color = TextPrimary,
                                         maxLines = 1,
@@ -277,7 +279,7 @@ fun PlaylistsScreen(
                                 }
                                 IconButton(
                                     onClick = { renameTarget = item },
-                                    modifier = Modifier.testTag("rename_playlist_${item.playlist.id}")
+                                    modifier = Modifier.testTag("rename_playlist_${item.id}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Edit,
@@ -288,7 +290,7 @@ fun PlaylistsScreen(
                                 }
                                 IconButton(
                                     onClick = { deleteTarget = item },
-                                    modifier = Modifier.testTag("delete_playlist_${item.playlist.id}")
+                                    modifier = Modifier.testTag("delete_playlist_${item.id}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.DeleteOutline,
@@ -321,11 +323,11 @@ fun PlaylistsScreen(
     renameTarget?.let { target ->
         PlaylistNameDialog(
             title = "Rename Playlist",
-            initialName = target.playlist.name,
+            initialName = target.name,
             confirmLabel = "Save",
             onDismiss = { renameTarget = null },
             onConfirm = { newName ->
-                onRenamePlaylist(target.playlist.id, newName)
+                onRenamePlaylist(target.id, newName)
                 renameTarget = null
             }
         )
@@ -338,12 +340,12 @@ fun PlaylistsScreen(
             titleContentColor = TextPrimary,
             textContentColor = TextSecondary,
             title = { Text("Delete playlist?") },
-            text = { Text("Remove \"${target.playlist.name}\"? Your tracks will remain safe in the Library.") },
+            text = { Text("Remove \"${target.name}\"? Your tracks remain safe in the cloud Library.") },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        if (selectedPlaylistId == target.playlist.id) selectedPlaylistId = null
-                        onDeletePlaylist(target.playlist.id)
+                        if (selectedPlaylistId == target.id) selectedPlaylistId = null
+                        onDeletePlaylist(target.id)
                         deleteTarget = null
                     }
                 ) {
@@ -361,16 +363,16 @@ fun PlaylistsScreen(
 
 @Composable
 private fun PlaylistDetailView(
-    playlistWithTracks: PlaylistWithTracks,
-    currentTrackId: Long?,
+    playlist: PlaylistUiItem,
+    currentTrackId: String?,
     isPlaying: Boolean,
     onBack: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onPlayAll: () -> Unit,
     onDownloadAll: () -> Unit,
-    onPlayTrack: (TrackEntity) -> Unit,
-    onRemoveTrack: (TrackEntity) -> Unit,
+    onPlayTrack: (TrackItem) -> Unit,
+    onRemoveTrack: (TrackItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -394,7 +396,7 @@ private fun PlaylistDetailView(
                 )
             }
             Text(
-                text = playlistWithTracks.playlist.name,
+                text = playlist.name,
                 style = MaterialTheme.typography.headlineSmall,
                 color = TextPrimary,
                 maxLines = 1,
@@ -411,7 +413,7 @@ private fun PlaylistDetailView(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        if (playlistWithTracks.tracks.isNotEmpty()) {
+        if (playlist.tracks.isNotEmpty()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -450,7 +452,7 @@ private fun PlaylistDetailView(
             Spacer(modifier = Modifier.height(14.dp))
         }
 
-        if (playlistWithTracks.tracks.isEmpty()) {
+        if (playlist.tracks.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -470,7 +472,7 @@ private fun PlaylistDetailView(
                 contentPadding = PaddingValues(bottom = 140.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(playlistWithTracks.tracks, key = { it.id }) { track ->
+                items(playlist.tracks, key = { it.id }) { track ->
                     val isCurrent = track.id == currentTrackId
                     Surface(
                         modifier = Modifier
@@ -510,10 +512,10 @@ private fun PlaylistDetailView(
                                             append(" • ")
                                             append(Formatters.formatDuration(track.durationMs))
                                         }
-                                        if (track.isDownloaded) append(" • Offline")
+                                        if (track.isDownloaded) append(" • Offline") else append(" • Download to play")
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (track.isDownloaded) OfflineEmerald else TextMuted
+                                    color = if (track.isDownloaded) OfflineEmerald else MvElectricCyan.copy(alpha = 0.85f)
                                 )
                             }
                             IconButton(onClick = { onRemoveTrack(track) }) {

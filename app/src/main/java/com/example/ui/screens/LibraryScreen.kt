@@ -53,7 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.model.TrackEntity
+import com.example.data.model.TrackItem
 import com.example.ui.components.CrescentDividerAccent
 import com.example.ui.components.MvBrandMark
 import com.example.ui.components.TrackRowCard
@@ -78,19 +78,20 @@ import com.example.viewmodel.LibraryFilter
 fun LibraryScreen(
     allTracksCount: Int,
     offlineCount: Int,
-    tracks: List<TrackEntity>,
+    tracks: List<TrackItem>,
     searchQuery: String,
     selectedFilter: LibraryFilter,
-    currentTrackId: Long?,
+    currentTrackId: String?,
     isPlaying: Boolean,
     boostPercent: Int,
-    downloadProgress: Map<Long, Float>,
+    downloadProgress: Map<String, Float>,
+    catalogError: String?,
     isWideScreen: Boolean,
     onSearchChange: (String) -> Unit,
     onSelectFilter: (LibraryFilter) -> Unit,
-    onPlayTrack: (TrackEntity) -> Unit,
-    onToggleDownload: (TrackEntity) -> Unit,
-    onAddToPlaylist: (TrackEntity) -> Unit,
+    onPlayTrack: (TrackItem) -> Unit,
+    onToggleDownload: (TrackItem) -> Unit,
+    onAddToPlaylist: (TrackItem) -> Unit,
     onOpenMixer: () -> Unit,
     onOpenAdmin: () -> Unit,
     modifier: Modifier = Modifier
@@ -281,6 +282,24 @@ fun LibraryScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        if (catalogError != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = com.example.ui.theme.DangerCoral.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, com.example.ui.theme.DangerCoral.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+            ) {
+                Text(
+                    text = catalogError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = com.example.ui.theme.DangerCoral,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
         if (tracks.isEmpty()) {
             LibraryEmptyState(
                 isCatalogEmpty = allTracksCount == 0,
@@ -431,11 +450,11 @@ private fun LibraryEmptyState(
 
                 Text(
                     text = if (isCatalogEmpty) {
-                        "Add your Islamic nasheed audio files or HD MP4 videos from the Admin Panel. Download any track to play seamlessly offline with up to 300% volume boost."
+                        "Your permanent cloud library is empty. Open the Admin Panel to publish nasheed audio or HD MP4 links — everyone sees them with no login and downloads to play offline."
                     } else if (searchQuery.isNotBlank()) {
                         "Try searching with a different keyword or reset your filters."
                     } else {
-                        "Download tracks from the All tab to make them ready for zero-lag offline listening."
+                        "Download any track from the All tab to save it on your device and listen offline anytime."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,

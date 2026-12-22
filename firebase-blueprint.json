@@ -1,0 +1,110 @@
+{
+  "entities": {
+    "CloudTrack": {
+      "title": "CloudTrack",
+      "description": "Publicly readable MV PLAYER nasheed audio or HD MP4 video entry stored in Cloud Firestore. Binary media files stay hosted externally over HTTPS and are only downloaded to users' devices for offline playback. Only verified admins may create, update, or delete entries.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Display name of the nasheed audio or HD MP4 video (1 to 120 characters)."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["AUDIO", "VIDEO"],
+          "description": "Media format: AUDIO for HQ audio or VIDEO for HD MP4."
+        },
+        "streamUrl": {
+          "type": "string",
+          "description": "HTTPS download URL for the audio or HD MP4 file."
+        },
+        "accentIndex": {
+          "type": "integer",
+          "description": "Visual tile palette index (0 to 5)."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["catalog"],
+          "description": "Shared catalog visibility marker aligned with client queries."
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "Authenticated admin user UID who added the track."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "title",
+        "mediaType",
+        "streamUrl",
+        "accentIndex",
+        "visibility",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPlaylist": {
+      "title": "UserPlaylist",
+      "description": "Per-user private playlist document retained for owner isolation.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Playlist name (1 to 80 characters)."
+        },
+        "trackIds": {
+          "type": "array",
+          "description": "Bounded list of CloudTrack document IDs (max 200)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["name", "trackIds", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted database record granting catalog admin permissions to a specific UID.",
+      "type": "object",
+      "properties": {
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["grantedAt"]
+    }
+  },
+  "firestore": {
+    "/tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/CloudTrack" },
+      "description": "Publicly readable Islamic nasheed audio and HD MP4 catalog; admin-only writes."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/UserPlaylist" },
+      "description": "Private playlists owned strictly by userId."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Database-backed admin allowlist checked by security rules."
+    }
+  }
+}

@@ -18,7 +18,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import com.example.data.model.MixerSettings
-import com.example.data.model.TrackEntity
+import com.example.data.model.TrackItem
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,8 +28,8 @@ import kotlin.math.roundToInt
 enum class RepeatModeState { OFF, ALL, ONE }
 
 data class PlaybackUiState(
-    val currentTrack: TrackEntity? = null,
-    val queue: List<TrackEntity> = emptyList(),
+    val currentTrack: TrackItem? = null,
+    val queue: List<TrackItem> = emptyList(),
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
@@ -40,6 +40,21 @@ data class PlaybackUiState(
     val boostActivePercent: Int = 100,
     val playbackError: String? = null
 )
+
+/**
+ * Process-scoped holder so MainViewModel and MvPlaybackService share the exact same ExoPlayer,
+ * 300% LoudnessEnhancer boost, 5-band Equalizer, queue, shuffle, and repeat mode state.
+ */
+object PlaybackEngineHolder {
+    @Volatile
+    private var instance: PlaybackEngine? = null
+
+    fun get(context: Context): PlaybackEngine {
+        return instance ?: synchronized(this) {
+            instance ?: PlaybackEngine(context.applicationContext).also { instance = it }
+        }
+    }
+}
 
 @OptIn(UnstableApi::class)
 class PlaybackEngine(context: Context) {
@@ -96,7 +111,14 @@ class PlaybackEngine(context: Context) {
     init {
         exoPlayer.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                _state.update { it.copy(isPlaying = isPlaying, playbackError = if (isPlaying) null else it.playbackError) }
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                _state.update {
+                    it.copy(
+                        isPlaying = isPlaying,
+                        positionMs = pos,
+                        playbackError = if (isPlaying) null else it.playbackError
+                    )
+                }
                 if (isPlaying) {
                     attachEffectsIfNeeded(exoPlayer.audioSessionId)
                     applyMixerSettings(currentMixer)
@@ -130,15 +152,32 @@ class PlaybackEngine(context: Context) {
                     it.copy(
                         isPlaying = false,
                         isBuffering = false,
-                        playbackError = error.localizedMessage ?: "Unable to play this media file."
+                        playbackError = error.localizedMessage ?: "Unable to play this offline media file."
                     )
                 }
             }
         })
     }
 
-    fun playTrack(track: TrackEntity, queue: List<TrackEntity> = listOf(track)) {
-        val normalizedQueue = if (queue.any { it.id == track.id }) queue else listOf(track) + queue
+    /**
+     * Strictly plays downloaded local offline copies only. Returns false if the track is not yet downloaded.
+     */
+    fun playTrack(track: TrackItem, queue: List<TrackItem> = listOf(track)): Boolean {
+        val offlineUri = track.offlineUriOrNull()
+        if (offlineUri == null) {
+            _state.update {
+                it.copy(playbackError = "Download \"${track.title}\" first to listen offline.")
+            }
+            return false
+        }
+
+        val offlineQueue = queue.filter { !it.offlineUriOrNull().isNullOrBlank() }
+        val normalizedQueue = if (offlineQueue.any { it.id == track.id }) {
+            offlineQueue
+        } else {
+            listOf(track) + offlineQueue
+        }
+
         _state.update {
             it.copy(
                 currentTrack = track,
@@ -148,34 +187,70 @@ class PlaybackEngine(context: Context) {
                 playbackError = null
             )
         }
-        val mediaUri = Uri.parse(track.playableUri())
+
         val mediaItem = MediaItem.Builder()
-            .setMediaId(track.id.toString())
-            .setUri(mediaUri)
+            .setMediaId(track.id)
+            .setUri(Uri.parse(offlineUri))
             .build()
         exoPlayer.setMediaItem(mediaItem)
         exoPlayer.prepare()
         attachEffectsIfNeeded(exoPlayer.audioSessionId)
         applyMixerSettings(currentMixer)
         exoPlayer.playWhenReady = true
+        MvPlaybackService.startOrUpdate(appContext)
+        return true
     }
 
     fun togglePlayPause() {
-        if (_state.value.currentTrack == null) return
+        val current = _state.value.currentTrack ?: return
+        if (current.offlineUriOrNull() == null) {
+            _state.update { it.copy(playbackError = "Download \"${current.title}\" first to listen offline.") }
+            return
+        }
         if (exoPlayer.playbackState == Player.STATE_ENDED) {
             exoPlayer.seekTo(0L)
             exoPlayer.playWhenReady = true
+            MvPlaybackService.startOrUpdate(appContext)
             return
         }
         if (exoPlayer.isPlaying) {
             exoPlayer.pause()
         } else {
             exoPlayer.play()
+            MvPlaybackService.startOrUpdate(appContext)
         }
     }
 
     fun pause() {
-        exoPlayer.pause()
+        if (exoPlayer.isPlaying) {
+            exoPlayer.pause()
+        }
+    }
+
+    fun play() {
+        val current = _state.value.currentTrack ?: return
+        if (current.offlineUriOrNull() == null) return
+        if (exoPlayer.playbackState == Player.STATE_ENDED) {
+            exoPlayer.seekTo(0L)
+        }
+        exoPlayer.play()
+        MvPlaybackService.startOrUpdate(appContext)
+    }
+
+    fun stopPlayback() {
+        stopProgressTicker()
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+        _state.update {
+            it.copy(
+                currentTrack = null,
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = 0L,
+                durationMs = 0L
+            )
+        }
+        MvPlaybackService.stop(appContext)
     }
 
     fun seekTo(positionMs: Long) {
@@ -186,12 +261,11 @@ class PlaybackEngine(context: Context) {
 
     fun skipToNext() {
         val currentState = _state.value
-        val queue = currentState.queue
+        val queue = currentState.queue.filter { !it.offlineUriOrNull().isNullOrBlank() }
         if (queue.isEmpty()) return
         val currentIdx = queue.indexOfFirst { it.id == currentState.currentTrack?.id }
         val nextTrack = if (currentState.isShuffleEnabled && queue.size > 1) {
-            val candidates = queue.filterNot { it.id == currentState.currentTrack?.id }
-            candidates.random()
+            queue.filterNot { it.id == currentState.currentTrack?.id }.random()
         } else {
             val nextIdx = if (currentIdx < 0) 0 else (currentIdx + 1) % queue.size
             queue[nextIdx]
@@ -205,7 +279,7 @@ class PlaybackEngine(context: Context) {
             seekTo(0L)
             return
         }
-        val queue = currentState.queue
+        val queue = currentState.queue.filter { !it.offlineUriOrNull().isNullOrBlank() }
         if (queue.isEmpty()) return
         val currentIdx = queue.indexOfFirst { it.id == currentState.currentTrack?.id }
         val prevIdx = if (currentIdx <= 0) queue.lastIndex else currentIdx - 1
@@ -227,15 +301,39 @@ class PlaybackEngine(context: Context) {
         }
     }
 
-    fun updateTrackReference(updatedTrack: TrackEntity) {
+    fun syncOfflineQueue(allTracks: List<TrackItem>) {
+        val downloadedTracks = allTracks.filter { !it.offlineUriOrNull().isNullOrBlank() }
+        val downloadedMap = downloadedTracks.associateBy { it.id }
         _state.update { st ->
-            val updatedQueue = st.queue.map { if (it.id == updatedTrack.id) updatedTrack else it }
-            val updatedCurrent = if (st.currentTrack?.id == updatedTrack.id) updatedTrack else st.currentTrack
+            val updatedQueue = st.queue.mapNotNull { downloadedMap[it.id] }
+            val currentTrack = st.currentTrack
+            val updatedCurrent = currentTrack?.let { downloadedMap[it.id] ?: it }
             st.copy(queue = updatedQueue, currentTrack = updatedCurrent)
         }
     }
 
-    fun handleTrackDeleted(trackId: Long) {
+    fun updateTrackReference(updatedTrack: TrackItem) {
+        _state.update { st ->
+            val updatedQueue = if (!updatedTrack.offlineUriOrNull().isNullOrBlank()) {
+                val exists = st.queue.any { it.id == updatedTrack.id }
+                if (exists) st.queue.map { if (it.id == updatedTrack.id) updatedTrack else it } else st.queue + updatedTrack
+            } else {
+                st.queue.filterNot { it.id == updatedTrack.id }
+            }
+            val updatedCurrent = if (st.currentTrack?.id == updatedTrack.id) updatedTrack else st.currentTrack
+            if (updatedCurrent?.id == updatedTrack.id && updatedTrack.offlineUriOrNull() == null) {
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+                MvPlaybackService.stop(appContext)
+                st.copy(queue = updatedQueue, currentTrack = null, isPlaying = false, positionMs = 0L, durationMs = 0L)
+            } else {
+                st.copy(queue = updatedQueue, currentTrack = updatedCurrent)
+            }
+        }
+    }
+
+    fun handleTrackDeleted(trackId: String) {
+        val shouldStop = _state.value.currentTrack?.id == trackId
         _state.update { st ->
             val updatedQueue = st.queue.filterNot { it.id == trackId }
             if (st.currentTrack?.id == trackId) {
@@ -252,6 +350,9 @@ class PlaybackEngine(context: Context) {
                 st.copy(queue = updatedQueue)
             }
         }
+        if (shouldStop) {
+            MvPlaybackService.stop(appContext)
+        }
     }
 
     fun clearError() {
@@ -264,8 +365,6 @@ class PlaybackEngine(context: Context) {
             .coerceIn(MixerSettings.MIN_VOLUME_PERCENT, MixerSettings.MAX_VOLUME_PERCENT)
         _state.update { it.copy(boostActivePercent = clampedBoost) }
 
-        // 0..100% maps smoothly to ExoPlayer linear gain;
-        // 101..300% locks ExoPlayer at 1.0f and drives LoudnessEnhancer up to +20 dB (2000 mB).
         if (clampedBoost <= 100) {
             exoPlayer.volume = clampedBoost / 100f
             runCatching {
@@ -295,8 +394,7 @@ class PlaybackEngine(context: Context) {
                         .toInt()
                         .coerceIn(0, settings.bandLevelsMb.lastIndex)
                     val desiredMb = if (settings.isMixerEnabled) settings.bandLevelsMb[mappedIndex] else 0
-                    val clampedMb = desiredMb.coerceIn(minLevel, maxLevel)
-                    eq.setBandLevel(bandIdx.toShort(), clampedMb.toShort())
+                    eq.setBandLevel(bandIdx.toShort(), desiredMb.coerceIn(minLevel, maxLevel).toShort())
                 }
             }
         }
@@ -318,7 +416,7 @@ class PlaybackEngine(context: Context) {
 
     private fun handleTrackEnded() {
         val currentState = _state.value
-        val queue = currentState.queue
+        val queue = currentState.queue.filter { !it.offlineUriOrNull().isNullOrBlank() }
         if (queue.isEmpty()) {
             _state.update { it.copy(isPlaying = false, positionMs = 0L) }
             return
@@ -328,9 +426,7 @@ class PlaybackEngine(context: Context) {
                 exoPlayer.seekTo(0L)
                 exoPlayer.playWhenReady = true
             }
-            RepeatModeState.ALL -> {
-                skipToNext()
-            }
+            RepeatModeState.ALL -> skipToNext()
             RepeatModeState.OFF -> {
                 val idx = queue.indexOfFirst { it.id == currentState.currentTrack?.id }
                 if (currentState.isShuffleEnabled && queue.size > 1) {
@@ -360,12 +456,8 @@ class PlaybackEngine(context: Context) {
             equalizer = Equalizer(0, sessionId).apply { enabled = currentMixer.isMixerEnabled }
             available = true
         }
-        runCatching {
-            bassBoost = BassBoost(0, sessionId)
-        }
-        runCatching {
-            virtualizer = Virtualizer(0, sessionId)
-        }
+        runCatching { bassBoost = BassBoost(0, sessionId) }
+        runCatching { virtualizer = Virtualizer(0, sessionId) }
 
         _state.update { it.copy(audioEffectsAvailable = available) }
     }
@@ -388,11 +480,5 @@ class PlaybackEngine(context: Context) {
         equalizer = null
         bassBoost = null
         virtualizer = null
-    }
-
-    fun release() {
-        stopProgressTicker()
-        releaseEffects()
-        exoPlayer.release()
     }
 }

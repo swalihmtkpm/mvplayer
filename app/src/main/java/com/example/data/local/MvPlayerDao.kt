@@ -4,56 +4,52 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import androidx.room.Transaction
-import com.example.data.model.PlaylistEntity
-import com.example.data.model.PlaylistTrackCrossRef
-import com.example.data.model.PlaylistWithTracks
-import com.example.data.model.TrackEntity
+import com.example.data.model.LocalPlaylistEntity
+import com.example.data.model.LocalPlaylistTrackCrossRef
+import com.example.data.model.OfflineDownloadEntity
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface MvPlayerDao {
 
-    @Query("SELECT * FROM tracks ORDER BY dateAddedMs DESC")
-    fun observeAllTracks(): Flow<List<TrackEntity>>
+    // Offline downloads
+    @Query("SELECT * FROM offline_downloads ORDER BY downloadedAtMs DESC")
+    fun observeOfflineDownloads(): Flow<List<OfflineDownloadEntity>>
 
-    @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
-    suspend fun getTrackById(id: Long): TrackEntity?
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertTrack(track: TrackEntity): Long
-
-    @Query(
-        "UPDATE tracks SET isDownloaded = :isDownloaded, localFilePath = :localPath, " +
-            "fileSizeBytes = CASE WHEN :fileSizeBytes > 0 THEN :fileSizeBytes ELSE fileSizeBytes END " +
-            "WHERE id = :trackId"
-    )
-    suspend fun updateDownloadState(
-        trackId: Long,
-        isDownloaded: Boolean,
-        localPath: String?,
-        fileSizeBytes: Long
-    )
-
-    @Query("DELETE FROM tracks WHERE id = :trackId")
-    suspend fun deleteTrackById(trackId: Long)
-
-    @Transaction
-    @Query("SELECT * FROM playlists ORDER BY createdAtMs DESC")
-    fun observePlaylistsWithTracks(): Flow<List<PlaylistWithTracks>>
+    @Query("SELECT * FROM offline_downloads WHERE trackId = :trackId LIMIT 1")
+    suspend fun getOfflineDownload(trackId: String): OfflineDownloadEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertPlaylist(playlist: PlaylistEntity): Long
+    suspend fun saveOfflineDownload(download: OfflineDownloadEntity)
 
-    @Query("UPDATE playlists SET name = :name WHERE id = :playlistId")
-    suspend fun renamePlaylist(playlistId: Long, name: String)
+    @Query("DELETE FROM offline_downloads WHERE trackId = :trackId")
+    suspend fun deleteOfflineDownload(trackId: String)
 
-    @Query("DELETE FROM playlists WHERE id = :playlistId")
-    suspend fun deletePlaylistById(playlistId: Long)
+    // Device-local playlists (zero login required)
+    @Query("SELECT * FROM local_playlists ORDER BY createdAtMs DESC")
+    fun observeLocalPlaylists(): Flow<List<LocalPlaylistEntity>>
+
+    @Query("SELECT * FROM local_playlist_tracks ORDER BY addedAtMs ASC")
+    fun observeAllPlaylistTrackRefs(): Flow<List<LocalPlaylistTrackCrossRef>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlaylist(playlist: LocalPlaylistEntity)
+
+    @Query("UPDATE local_playlists SET name = :newName WHERE id = :playlistId")
+    suspend fun renamePlaylist(playlistId: String, newName: String)
+
+    @Query("DELETE FROM local_playlists WHERE id = :playlistId")
+    suspend fun deletePlaylist(playlistId: String)
+
+    @Query("DELETE FROM local_playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun deletePlaylistRefs(playlistId: String)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun addTrackToPlaylist(crossRef: PlaylistTrackCrossRef)
+    suspend fun addTrackToPlaylist(ref: LocalPlaylistTrackCrossRef)
 
-    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
-    suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)
+    @Query("DELETE FROM local_playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
+    suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String)
+
+    @Query("DELETE FROM local_playlist_tracks WHERE trackId = :trackId")
+    suspend fun removeTrackFromAllPlaylists(trackId: String)
 }

@@ -82,7 +82,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.audio.PlaybackUiState
 import com.example.audio.RepeatModeState
-import com.example.data.model.TrackEntity
+import com.example.data.model.TrackItem
 import com.example.ui.components.AudioWaveformBars
 import com.example.ui.components.MvBrandMark
 import com.example.ui.theme.BoostAmber
@@ -117,8 +117,8 @@ fun NowPlayingSheet(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onVolumeBoostChange: (Int) -> Unit,
-    onToggleDownload: (TrackEntity) -> Unit,
-    onAddToPlaylist: (TrackEntity) -> Unit,
+    onToggleDownload: (TrackItem) -> Unit,
+    onAddToPlaylist: (TrackItem) -> Unit,
     onOpenMixer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -176,9 +176,9 @@ fun NowPlayingSheet(
                         color = MvElectricCyan
                     )
                     Text(
-                        text = if (track.isDownloaded) "Offline Playback" else "High-Quality Stream",
+                        text = "Offline Playback",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (track.isDownloaded) OfflineEmerald else TextSecondary
+                        color = OfflineEmerald
                     )
                 }
 

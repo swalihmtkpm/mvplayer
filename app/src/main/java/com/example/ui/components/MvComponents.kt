@@ -65,7 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.model.TrackEntity
+import com.example.data.model.TrackItem
 import com.example.ui.theme.BoostAmber
 import com.example.ui.theme.CardStroke
 import com.example.ui.theme.ElevatedSlate
@@ -220,7 +220,7 @@ fun AudioWaveformBars(
 
 @Composable
 fun TrackRowCard(
-    track: TrackEntity,
+    track: TrackItem,
     isCurrentTrack: Boolean,
     isPlaying: Boolean,
     downloadProgress: Float?,
@@ -322,11 +322,17 @@ fun TrackRowCard(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary
                             )
-                        } else if (track.fileSizeBytes > 0L) {
+                        } else if (track.isDownloaded && track.fileSizeBytes > 0L) {
                             Text(
                                 text = Formatters.formatFileSize(track.fileSizeBytes),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary
+                            )
+                        } else if (!track.isDownloaded) {
+                            Text(
+                                text = "DOWNLOAD TO PLAY",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MvElectricCyan.copy(alpha = 0.85f)
                             )
                         }
                     }
@@ -396,7 +402,7 @@ fun TrackRowCard(
 
 @Composable
 fun MiniPlayerBar(
-    track: TrackEntity,
+    track: TrackItem,
     isPlaying: Boolean,
     positionMs: Long,
     durationMs: Long,
@@ -448,9 +454,9 @@ fun MiniPlayerBar(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = if (track.isDownloaded) "Offline" else if (track.isVideo) "HD MP4" else "Streaming",
+                            text = if (track.isVideo) "HD MP4 • Offline" else "Offline Playback",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (track.isDownloaded) OfflineEmerald else TextSecondary
+                            color = OfflineEmerald
                         )
                         if (boostPercent > 100) {
                             Surface(

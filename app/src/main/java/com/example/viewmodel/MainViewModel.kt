@@ -1,18 +1,23 @@
 package com.example.viewmodel
 
-import android.app.Application
-import android.net.Uri
-import androidx.lifecycle.AndroidViewModel
+import android.content.Context
+import android.util.Log
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.PlaybackEngine
+import com.example.audio.PlaybackEngineHolder
 import com.example.audio.PlaybackUiState
-import com.example.data.local.MediaFileStorage
-import com.example.data.local.MixerPreferences
-import com.example.data.local.MvPlayerDatabase
+import com.example.data.auth.authStateFlow
 import com.example.data.local.MvPlayerRepository
 import com.example.data.model.MixerSettings
-import com.example.data.model.PlaylistWithTracks
-import com.example.data.model.TrackEntity
+import com.example.data.model.PlaylistUiItem
+import com.example.data.model.TrackItem
+import com.example.data.remote.CloudCatalogRepository
+import com.example.data.remote.CloudTrack
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -20,7 +25,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -30,22 +37,30 @@ enum class LibraryFilter(val label: String) {
     ALL("All"),
     AUDIO("Audio"),
     VIDEO("HD MP4"),
-    OFFLINE("Offline")
+    OFFLINE("Downloaded")
 }
 
 data class AdminUiState(
     val isUnlocked: Boolean = false,
     val passcodeError: String? = null,
-    val isImporting: Boolean = false
+    val isSaving: Boolean = false
 )
 
-class MainViewModel(application: Application) : AndroidViewModel(application) {
+class MainViewModel(
+    appContext: Context,
+    private val auth: FirebaseAuth,
+    private val cloudRepository: CloudCatalogRepository,
+    private val localRepository: MvPlayerRepository
+) : ViewModel() {
 
-    private val database = MvPlayerDatabase.getInstance(application)
-    private val storage = MediaFileStorage(application)
-    private val mixerPreferences = MixerPreferences(application)
-    private val repository = MvPlayerRepository(database.mvPlayerDao(), storage, mixerPreferences)
-    val playbackEngine = PlaybackEngine(application)
+    val playbackEngine: PlaybackEngine = PlaybackEngineHolder.get(appContext)
+
+    val adminUser: StateFlow<FirebaseUser?> = auth.authStateFlow()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), auth.currentUser)
+
+    fun isVerifiedCloudAdmin(user: FirebaseUser?): Boolean {
+        return user?.email.equals(ADMIN_EMAIL, ignoreCase = true) && user?.isEmailVerified == true
+    }
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -53,20 +68,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedFilter = MutableStateFlow(LibraryFilter.ALL)
     val selectedFilter: StateFlow<LibraryFilter> = _selectedFilter.asStateFlow()
 
-    private val _downloadProgress = MutableStateFlow<Map<Long, Float>>(emptyMap())
-    val downloadProgress: StateFlow<Map<Long, Float>> = _downloadProgress.asStateFlow()
+    private val _downloadProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
+    val downloadProgress: StateFlow<Map<String, Float>> = _downloadProgress.asStateFlow()
 
     private val _adminState = MutableStateFlow(AdminUiState())
     val adminState: StateFlow<AdminUiState> = _adminState.asStateFlow()
 
+    private val _catalogError = MutableStateFlow<String?>(null)
+    val catalogError: StateFlow<String?> = _catalogError.asStateFlow()
+
     private val _events = MutableSharedFlow<String>()
     val events: SharedFlow<String> = _events.asSharedFlow()
 
-    val allTracks: StateFlow<List<TrackEntity>> = repository.allTracks
+    private val cloudTracksFlow = cloudRepository.observeCatalogTracks()
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val root = firestoreError ?: error
+            Log.w(TAG, "Error observing public cloud catalog", root)
+            _catalogError.value = root.message ?: "Unable to sync catalog right now"
+            emit(emptyList<CloudTrack>())
+        }
+
+    val allTracks: StateFlow<List<TrackItem>> = combine(
+        cloudTracksFlow,
+        localRepository.offlineDownloads
+    ) { cloudTracks, downloads ->
+        _catalogError.value = null
+        val downloadMap = downloads.associateBy { it.trackId }
+        cloudTracks.map { cloud ->
+            val dl = downloadMap[cloud.id]
+            val fileReady = dl != null && localRepository.hasOfflineFile(dl.localFilePath)
+            TrackItem(
+                id = cloud.id,
+                title = cloud.title,
+                mediaType = cloud.mediaType,
+                streamUrl = cloud.streamUrl,
+                accentIndex = cloud.accentIndex.toInt().coerceIn(0, 5),
+                localFilePath = if (fileReady) dl.localFilePath else null,
+                fileSizeBytes = if (fileReady) dl.fileSizeBytes else 0L,
+                durationMs = if (fileReady) dl.durationMs else 0L,
+                isDownloaded = fileReady
+            )
+        }
+    }
+        .onEach { tracks -> playbackEngine.syncOfflineQueue(tracks) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val filteredTracks: StateFlow<List<TrackEntity>> = combine(
-        repository.allTracks,
+    val filteredTracks: StateFlow<List<TrackItem>> = combine(
+        allTracks,
         _searchQuery,
         _selectedFilter
     ) { tracks, query, filter ->
@@ -83,17 +135,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val playlists: StateFlow<List<PlaylistWithTracks>> = repository.playlists
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    // Device-local playlists (zero login required)
+    val playlists: StateFlow<List<PlaylistUiItem>> = combine(
+        localRepository.localPlaylists,
+        localRepository.playlistTrackRefs,
+        allTracks
+    ) { playlistEntities, refs, tracks ->
+        val trackMap = tracks.associateBy { it.id }
+        val refsByPlaylist = refs.groupBy { it.playlistId }
+        playlistEntities.map { pl ->
+            val ids = refsByPlaylist[pl.id].orEmpty().map { it.trackId }
+            PlaylistUiItem(
+                id = pl.id,
+                name = pl.name,
+                trackIds = ids,
+                tracks = ids.mapNotNull { trackMap[it] }
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val mixerSettings: StateFlow<MixerSettings> = repository.mixerSettings
+    val mixerSettings: StateFlow<MixerSettings> = localRepository.mixerSettings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MixerSettings())
 
     val playbackState: StateFlow<PlaybackUiState> = playbackEngine.state
 
     init {
         viewModelScope.launch {
-            repository.mixerSettings.collect { settings ->
+            localRepository.mixerSettings.collect { settings ->
                 playbackEngine.applyMixerSettings(settings)
             }
         }
@@ -116,10 +184,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _selectedFilter.value = filter
     }
 
-    // Playback actions
-    fun playTrack(track: TrackEntity, queue: List<TrackEntity> = filteredTracks.value) {
+    /**
+     * Offline-only playback: returns true only when the track is already downloaded on device.
+     * If not downloaded, triggers no streaming and returns false so the UI prompts/starts download.
+     */
+    fun playTrack(track: TrackItem, queue: List<TrackItem> = filteredTracks.value): Boolean {
+        if (!track.isDownloaded || track.offlineUriOrNull() == null) {
+            emitMessage("Download \"${track.title}\" first to listen offline.")
+            return false
+        }
         val activeQueue = if (queue.isEmpty()) listOf(track) else queue
-        playbackEngine.playTrack(track, activeQueue)
+        return playbackEngine.playTrack(track, activeQueue)
     }
 
     fun togglePlayPause() = playbackEngine.togglePlayPause()
@@ -128,89 +203,95 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun skipPrevious() = playbackEngine.skipToPrevious()
     fun toggleShuffle() = playbackEngine.toggleShuffle()
     fun cycleRepeatMode() = playbackEngine.cycleRepeatMode()
+    fun stopPlayback() = playbackEngine.stopPlayback()
 
-    // Offline downloads
-    fun downloadTrack(track: TrackEntity) {
+    // On-demand offline downloads (saved permanently to device until user removes it)
+    fun downloadTrack(track: TrackItem) {
+        if (track.isDownloaded) return
         if (_downloadProgress.value.containsKey(track.id)) return
         viewModelScope.launch {
             _downloadProgress.update { it + (track.id to 0.05f) }
             try {
-                val updated = repository.downloadTrackOffline(track) { progress ->
+                val updated = localRepository.downloadTrackOffline(track) { progress ->
                     _downloadProgress.update { map -> map + (track.id to progress) }
                 }
                 playbackEngine.updateTrackReference(updated)
-                emitMessage("Saved offline: ${track.title}")
+                emitMessage("Downloaded! Tap to play offline: ${track.title}")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                emitMessage("Download failed: ${e.message ?: "Unknown error"}")
+                emitMessage("Download failed: ${e.message ?: "Check the HTTPS link"}")
             } finally {
                 _downloadProgress.update { it - track.id }
             }
         }
     }
 
-    fun downloadAllInPlaylist(tracks: List<TrackEntity>) {
+    fun downloadAllInPlaylist(tracks: List<TrackItem>) {
         val pending = tracks.filter { !it.isDownloaded }
         if (pending.isEmpty()) {
-            emitMessage("All tracks in this playlist are already offline.")
+            emitMessage("All tracks in this playlist are already downloaded.")
             return
         }
         pending.forEach { downloadTrack(it) }
     }
 
-    fun removeOfflineDownload(track: TrackEntity) {
+    fun removeOfflineDownload(track: TrackItem) {
         viewModelScope.launch {
-            repository.removeOfflineDownload(track)
-            playbackEngine.updateTrackReference(track.copy(isDownloaded = false, localFilePath = null))
-            emitMessage("Removed offline copy: ${track.title}")
+            localRepository.removeOfflineDownload(track.id)
+            playbackEngine.updateTrackReference(
+                track.copy(isDownloaded = false, localFilePath = null, fileSizeBytes = 0L)
+            )
+            emitMessage("Removed from device (kept in cloud catalog): ${track.title}")
         }
     }
 
-    // Playlists
+    // Device-local playlists (zero login required)
     fun createPlaylist(name: String) {
         viewModelScope.launch {
-            try {
-                repository.createPlaylist(name)
-                emitMessage("Playlist created: ${name.trim()}")
-            } catch (e: Exception) {
-                emitMessage(e.message ?: "Could not create playlist")
-            }
+            localRepository.createPlaylist(name)
+            emitMessage("Playlist created: ${name.trim()}")
         }
     }
 
-    fun renamePlaylist(playlistId: Long, newName: String) {
+    fun renamePlaylist(playlistId: String, newName: String) {
         viewModelScope.launch {
-            repository.renamePlaylist(playlistId, newName)
+            localRepository.renamePlaylist(playlistId, newName)
             emitMessage("Playlist renamed")
         }
     }
 
-    fun deletePlaylist(playlistId: Long) {
+    fun deletePlaylist(playlistId: String) {
         viewModelScope.launch {
-            repository.deletePlaylist(playlistId)
+            localRepository.deletePlaylist(playlistId)
             emitMessage("Playlist deleted")
         }
     }
 
-    fun addTrackToPlaylist(playlistId: Long, trackId: Long, playlistName: String) {
+    fun addTrackToPlaylist(playlist: PlaylistUiItem, trackId: String) {
+        if (playlist.trackIds.contains(trackId)) {
+            emitMessage("Already in ${playlist.name}")
+            return
+        }
         viewModelScope.launch {
-            repository.addTrackToPlaylist(playlistId, trackId)
-            emitMessage("Added to $playlistName")
+            localRepository.addTrackToPlaylist(playlist.id, trackId)
+            emitMessage("Added to ${playlist.name}")
         }
     }
 
-    fun removeTrackFromPlaylist(playlistId: Long, trackId: Long) {
+    fun removeTrackFromPlaylist(playlist: PlaylistUiItem, trackId: String) {
         viewModelScope.launch {
-            repository.removeTrackFromPlaylist(playlistId, trackId)
+            localRepository.removeTrackFromPlaylist(playlist.id, trackId)
             emitMessage("Removed from playlist")
         }
     }
 
-    // Mixer & 300% boost controls
+    // Mixer & 300% boost controls (device-local audio preferences)
     fun setVolumeBoost(percent: Int) {
         val clamped = percent.coerceIn(MixerSettings.MIN_VOLUME_PERCENT, MixerSettings.MAX_VOLUME_PERCENT)
         val updated = mixerSettings.value.copy(volumeBoostPercent = clamped)
         playbackEngine.applyMixerSettings(updated)
-        viewModelScope.launch { repository.saveMixerSettings(updated) }
+        viewModelScope.launch { localRepository.saveMixerSettings(updated) }
     }
 
     fun setBandLevel(bandIndex: Int, levelMb: Int) {
@@ -225,7 +306,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isMixerEnabled = true
         )
         playbackEngine.applyMixerSettings(updated)
-        viewModelScope.launch { repository.saveMixerSettings(updated) }
+        viewModelScope.launch { localRepository.saveMixerSettings(updated) }
     }
 
     fun setBassBoost(strength: Int) {
@@ -235,7 +316,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isMixerEnabled = true
         )
         playbackEngine.applyMixerSettings(updated)
-        viewModelScope.launch { repository.saveMixerSettings(updated) }
+        viewModelScope.launch { localRepository.saveMixerSettings(updated) }
     }
 
     fun setVirtualizer(strength: Int) {
@@ -245,13 +326,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isMixerEnabled = true
         )
         playbackEngine.applyMixerSettings(updated)
-        viewModelScope.launch { repository.saveMixerSettings(updated) }
+        viewModelScope.launch { localRepository.saveMixerSettings(updated) }
     }
 
     fun toggleMixerEnabled(enabled: Boolean) {
         val updated = mixerSettings.value.copy(isMixerEnabled = enabled)
         playbackEngine.applyMixerSettings(updated)
-        viewModelScope.launch { repository.saveMixerSettings(updated) }
+        viewModelScope.launch { localRepository.saveMixerSettings(updated) }
     }
 
     fun applyMixerPreset(presetName: String) {
@@ -260,19 +341,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             currentVolume = mixerSettings.value.volumeBoostPercent
         )
         playbackEngine.applyMixerSettings(updated)
-        viewModelScope.launch { repository.saveMixerSettings(updated) }
+        viewModelScope.launch { localRepository.saveMixerSettings(updated) }
     }
 
     fun resetMixer() {
         val reset = MixerSettings()
         playbackEngine.applyMixerSettings(reset)
         viewModelScope.launch {
-            repository.resetMixerSettings()
+            localRepository.resetMixerSettings()
             emitMessage("Mixer & volume boost reset to 100%")
         }
     }
 
-    // Admin panel (passcode verified via constant-time SHA-256 digest comparison)
+    // Admin panel (passcode verified + optional admin Google Sign-In strictly for cloud writes)
     fun unlockAdmin(passcode: String): Boolean {
         val inputHash = sha256(passcode.trim())
         val isValid = MessageDigest.isEqual(inputHash, ADMIN_PASSCODE_SHA256)
@@ -294,63 +375,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         emitMessage("Admin Panel locked")
     }
 
-    fun getPickedFileDisplayName(uri: Uri): String? = repository.getFileDisplayName(uri)
-    fun getPickedFileSize(uri: Uri): Long = repository.getFileSize(uri)
-
-    fun addLocalTrackFromAdmin(title: String, uri: Uri, isVideo: Boolean, onSuccess: () -> Unit) {
+    fun addCloudTrackFromAdmin(title: String, streamUrl: String, isVideo: Boolean, onSuccess: () -> Unit) {
         if (!_adminState.value.isUnlocked) return
+        if (!isVerifiedCloudAdmin(auth.currentUser)) {
+            emitMessage("Sign in as Admin ($ADMIN_EMAIL) inside this panel to publish tracks.")
+            return
+        }
         viewModelScope.launch {
-            _adminState.update { it.copy(isImporting = true) }
-            try {
-                val track = repository.importLocalTrack(title, uri, isVideo)
-                emitMessage(
-                    if (isVideo) "Added HD MP4: ${track.title}" else "Added audio: ${track.title}"
-                )
-                onSuccess()
-            } catch (e: Exception) {
-                emitMessage("Failed to add file: ${e.message ?: "Unknown error"}")
-            } finally {
-                _adminState.update { it.copy(isImporting = false) }
-            }
+            _adminState.update { it.copy(isSaving = true) }
+            cloudRepository.addCloudTrack(title, streamUrl, isVideo)
+                .onSuccess {
+                    emitMessage(
+                        if (isVideo) "Published HD MP4 permanently: ${title.trim()}"
+                        else "Published audio permanently: ${title.trim()}"
+                    )
+                    onSuccess()
+                }
+                .onFailure { error ->
+                    val message = error.message ?: "Could not publish to cloud."
+                    emitMessage(
+                        if (message.contains("PERMISSION_DENIED", ignoreCase = true)) {
+                            "Only the verified admin account ($ADMIN_EMAIL) can add cloud tracks."
+                        } else message
+                    )
+                }
+            _adminState.update { it.copy(isSaving = false) }
         }
     }
 
-    fun addRemoteStreamFromAdmin(title: String, url: String, isVideo: Boolean, onSuccess: () -> Unit) {
+    fun deleteCloudTrackFromAdmin(track: TrackItem) {
         if (!_adminState.value.isUnlocked) return
+        if (!isVerifiedCloudAdmin(auth.currentUser)) {
+            emitMessage("Sign in as Admin ($ADMIN_EMAIL) inside this panel to delete tracks.")
+            return
+        }
         viewModelScope.launch {
-            _adminState.update { it.copy(isImporting = true) }
-            try {
-                val track = repository.addRemoteStreamTrack(title, url, isVideo)
-                emitMessage("Added stream: ${track.title}")
-                onSuccess()
-            } catch (e: Exception) {
-                emitMessage(e.message ?: "Invalid stream URL")
-            } finally {
-                _adminState.update { it.copy(isImporting = false) }
-            }
+            cloudRepository.deleteCloudTrack(track.id)
+                .onSuccess {
+                    playbackEngine.handleTrackDeleted(track.id)
+                    localRepository.removeOfflineDownload(track.id)
+                    localRepository.removeTrackFromAllPlaylists(track.id)
+                    emitMessage("Deleted from cloud: ${track.title}")
+                }
+                .onFailure { error ->
+                    val message = error.message ?: "Could not delete track."
+                    emitMessage(
+                        if (message.contains("PERMISSION_DENIED", ignoreCase = true)) {
+                            "Only the verified admin account ($ADMIN_EMAIL) can delete cloud tracks."
+                        } else message
+                    )
+                }
         }
     }
 
-    fun deleteTrackFromAdmin(track: TrackEntity) {
-        if (!_adminState.value.isUnlocked) return
-        viewModelScope.launch {
-            playbackEngine.handleTrackDeleted(track.id)
-            repository.deleteTrack(track)
-            emitMessage("Deleted: ${track.title}")
-        }
-    }
+    fun notifyMessage(message: String) = emitMessage(message)
 
     private fun emitMessage(message: String) {
         viewModelScope.launch { _events.emit(message) }
     }
 
-    override fun onCleared() {
-        super.onCleared()
-        playbackEngine.release()
-    }
-
     companion object {
-        // SHA-256 digest of the configured admin passcode ("ishq786")
+        private const val TAG = "MainViewModel"
+        const val ADMIN_EMAIL = "sabithvy10@gmail.com"
         private val ADMIN_PASSCODE_SHA256: ByteArray = sha256("ishq786")
 
         private fun sha256(input: String): ByteArray {

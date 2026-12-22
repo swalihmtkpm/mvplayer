@@ -1,5 +1,10 @@
 package com.example.navigation
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -55,20 +60,27 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.data.model.PlaylistWithTracks
-import com.example.data.model.TrackEntity
+import com.example.data.auth.onGoogleSignInClicked
+import com.example.data.auth.signOutWithCleanup
+import com.example.data.model.PlaylistUiItem
+import com.example.data.model.TrackItem
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.MvBrandMark
 import com.example.ui.screens.AdminScreen
@@ -84,11 +96,12 @@ import com.example.ui.theme.MvElectricCyan
 import com.example.ui.theme.MvIceGlow
 import com.example.ui.theme.MvOceanBlue
 import com.example.ui.theme.MvVerticalBgGradient
-import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.MainViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 
 enum class MvDestination(
     val route: String,
@@ -104,6 +117,10 @@ enum class MvDestination(
 
 @Composable
 fun MvNavApp(viewModel: MainViewModel) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember { CredentialManager.create(context) }
+
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: MvDestination.Library.route
@@ -117,11 +134,30 @@ fun MvNavApp(viewModel: MainViewModel) {
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val adminState by viewModel.adminState.collectAsStateWithLifecycle()
+    val adminUser by viewModel.adminUser.collectAsStateWithLifecycle()
+    val catalogError by viewModel.catalogError.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showNowPlaying by remember { mutableStateOf(false) }
-    var trackForPlaylistSheet by remember { mutableStateOf<TrackEntity?>(null) }
+    var trackForPlaylistSheet by remember { mutableStateOf<TrackItem?>(null) }
     var showQuickCreatePlaylist by remember { mutableStateOf(false) }
+    var isAdminSigningIn by remember { mutableStateOf(false) }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Playback continues gracefully even if notification permission is denied. */ }
+
+    val ensureNotificationPermission = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.events.collect { msg ->
@@ -139,12 +175,50 @@ fun MvNavApp(viewModel: MainViewModel) {
         }
     }
 
-    val handleToggleDownload: (TrackEntity) -> Unit = { track ->
+    val handlePlayAttempt: (TrackItem, List<TrackItem>) -> Unit = { track, queue ->
+        if (!track.isDownloaded) {
+            viewModel.downloadTrack(track)
+            viewModel.notifyMessage("Downloading \"${track.title}\" for offline playback...")
+        } else {
+            ensureNotificationPermission()
+            val started = viewModel.playTrack(track, queue)
+            if (started && track.isVideo) {
+                showNowPlaying = true
+            }
+        }
+    }
+
+    val handleToggleDownload: (TrackItem) -> Unit = { track ->
         if (track.isDownloaded) {
             viewModel.removeOfflineDownload(track)
         } else {
             viewModel.downloadTrack(track)
         }
+    }
+
+    val handleAdminSignIn: () -> Unit = {
+        isAdminSigningIn = true
+        onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager,
+            scope = scope,
+            onAuthSuccess = {
+                isAdminSigningIn = false
+                viewModel.notifyMessage("Admin Google account connected")
+            },
+            onAuthError = { msg ->
+                isAdminSigningIn = false
+                viewModel.notifyMessage(msg)
+            },
+            onAuthCancelled = {
+                isAdminSigningIn = false
+            }
+        )
+    }
+
+    val handleAdminSignOut: () -> Unit = {
+        signOutWithCleanup(credentialManager = credentialManager, scope = scope)
+        viewModel.notifyMessage("Admin account signed out")
     }
 
     BoxWithConstraints(
@@ -155,20 +229,23 @@ fun MvNavApp(viewModel: MainViewModel) {
         val isWideScreen = maxWidth >= 600.dp
 
         Scaffold(
-            containerColor = androidx.compose.ui.graphics.Color.Transparent,
+            containerColor = Color.Transparent,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (!isWideScreen) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        if (playbackState.currentTrack != null) {
+                        playbackState.currentTrack?.let { current ->
                             MiniPlayerBar(
-                                track = playbackState.currentTrack!!,
+                                track = current,
                                 isPlaying = playbackState.isPlaying,
                                 positionMs = playbackState.positionMs,
                                 durationMs = playbackState.durationMs,
                                 boostPercent = mixerSettings.volumeBoostPercent,
                                 onOpenPlayer = { showNowPlaying = true },
-                                onTogglePlayPause = viewModel::togglePlayPause,
+                                onTogglePlayPause = {
+                                    ensureNotificationPermission()
+                                    viewModel.togglePlayPause()
+                                },
                                 onSkipNext = viewModel::skipNext,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
@@ -285,13 +362,11 @@ fun MvNavApp(viewModel: MainViewModel) {
                                 isPlaying = playbackState.isPlaying,
                                 boostPercent = mixerSettings.volumeBoostPercent,
                                 downloadProgress = downloadProgress,
+                                catalogError = catalogError,
                                 isWideScreen = isWideScreen,
                                 onSearchChange = viewModel::updateSearchQuery,
                                 onSelectFilter = viewModel::selectFilter,
-                                onPlayTrack = { track ->
-                                    viewModel.playTrack(track, filteredTracks)
-                                    if (track.isVideo) showNowPlaying = true
-                                },
+                                onPlayTrack = { track -> handlePlayAttempt(track, filteredTracks) },
                                 onToggleDownload = handleToggleDownload,
                                 onAddToPlaylist = { trackForPlaylistSheet = it },
                                 onOpenMixer = { navigateTo(MvDestination.Mixer) },
@@ -307,10 +382,7 @@ fun MvNavApp(viewModel: MainViewModel) {
                                 onCreatePlaylist = viewModel::createPlaylist,
                                 onRenamePlaylist = viewModel::renamePlaylist,
                                 onDeletePlaylist = viewModel::deletePlaylist,
-                                onPlayTrack = { track, queue ->
-                                    viewModel.playTrack(track, queue)
-                                    if (track.isVideo) showNowPlaying = true
-                                },
+                                onPlayTrack = { track, queue -> handlePlayAttempt(track, queue) },
                                 onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
                                 onDownloadAllOffline = viewModel::downloadAllInPlaylist
                             )
@@ -332,42 +404,47 @@ fun MvNavApp(viewModel: MainViewModel) {
                         composable(MvDestination.Admin.route) {
                             AdminScreen(
                                 adminState = adminState,
+                                userEmail = adminUser?.email,
+                                isCloudAdminAccount = viewModel.isVerifiedCloudAdmin(adminUser),
+                                isSigningIn = isAdminSigningIn,
                                 tracks = allTracks,
                                 onUnlock = viewModel::unlockAdmin,
                                 onClearError = viewModel::clearAdminError,
                                 onLock = viewModel::lockAdmin,
-                                getFileDisplayName = viewModel::getPickedFileDisplayName,
-                                getFileSize = viewModel::getPickedFileSize,
-                                onAddLocalTrack = viewModel::addLocalTrackFromAdmin,
-                                onAddRemoteStream = viewModel::addRemoteStreamFromAdmin,
-                                onDeleteTrack = viewModel::deleteTrackFromAdmin
+                                onAdminSignIn = handleAdminSignIn,
+                                onSignOut = handleAdminSignOut,
+                                onAddCloudTrack = viewModel::addCloudTrackFromAdmin,
+                                onDeleteCloudTrack = viewModel::deleteCloudTrackFromAdmin
                             )
                         }
                     }
 
-                    // Wide-screen / Tablet / Desktop Mini Player anchored cleanly at bottom
-                    if (isWideScreen && playbackState.currentTrack != null) {
-                        MiniPlayerBar(
-                            track = playbackState.currentTrack!!,
-                            isPlaying = playbackState.isPlaying,
-                            positionMs = playbackState.positionMs,
-                            durationMs = playbackState.durationMs,
-                            boostPercent = mixerSettings.volumeBoostPercent,
-                            onOpenPlayer = { showNowPlaying = true },
-                            onTogglePlayPause = viewModel::togglePlayPause,
-                            onSkipNext = viewModel::skipNext,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .widthIn(max = 720.dp)
-                                .windowInsetsPadding(WindowInsets.navigationBars)
-                                .padding(horizontal = 20.dp, vertical = 14.dp)
-                        )
+                    if (isWideScreen) {
+                        playbackState.currentTrack?.let { current ->
+                            MiniPlayerBar(
+                                track = current,
+                                isPlaying = playbackState.isPlaying,
+                                positionMs = playbackState.positionMs,
+                                durationMs = playbackState.durationMs,
+                                boostPercent = mixerSettings.volumeBoostPercent,
+                                onOpenPlayer = { showNowPlaying = true },
+                                onTogglePlayPause = {
+                                    ensureNotificationPermission()
+                                    viewModel.togglePlayPause()
+                                },
+                                onSkipNext = viewModel::skipNext,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .widthIn(max = 720.dp)
+                                    .windowInsetsPadding(WindowInsets.navigationBars)
+                                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Full-Screen Now Playing Overlay (audio orb or HD MP4 video player)
         AnimatedVisibility(
             visible = showNowPlaying && playbackState.currentTrack != null,
             enter = slideInVertically(initialOffsetY = { it }),
@@ -379,7 +456,10 @@ fun MvNavApp(viewModel: MainViewModel) {
                 volumeBoostPercent = mixerSettings.volumeBoostPercent,
                 downloadProgress = playbackState.currentTrack?.let { downloadProgress[it.id] },
                 onDismiss = { showNowPlaying = false },
-                onTogglePlayPause = viewModel::togglePlayPause,
+                onTogglePlayPause = {
+                    ensureNotificationPermission()
+                    viewModel.togglePlayPause()
+                },
                 onSeek = viewModel::seekTo,
                 onPrevious = viewModel::skipPrevious,
                 onNext = viewModel::skipNext,
@@ -393,14 +473,13 @@ fun MvNavApp(viewModel: MainViewModel) {
         }
     }
 
-    // Add Track to Playlist Dialog
     trackForPlaylistSheet?.let { track ->
         AddToPlaylistDialog(
             track = track,
             playlists = playlists,
             onDismiss = { trackForPlaylistSheet = null },
             onSelectPlaylist = { pl ->
-                viewModel.addTrackToPlaylist(pl.playlist.id, track.id, pl.playlist.name)
+                viewModel.addTrackToPlaylist(pl, track.id)
                 trackForPlaylistSheet = null
             },
             onCreateNewPlaylist = {
@@ -425,10 +504,10 @@ fun MvNavApp(viewModel: MainViewModel) {
 
 @Composable
 private fun AddToPlaylistDialog(
-    track: TrackEntity,
-    playlists: List<PlaylistWithTracks>,
+    track: TrackItem,
+    playlists: List<PlaylistUiItem>,
     onDismiss: () -> Unit,
-    onSelectPlaylist: (PlaylistWithTracks) -> Unit,
+    onSelectPlaylist: (PlaylistUiItem) -> Unit,
     onCreateNewPlaylist: () -> Unit
 ) {
     AlertDialog(
@@ -478,7 +557,7 @@ private fun AddToPlaylistDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(pl.playlist.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                            Text(pl.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                             Text("${pl.tracks.size}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                         }
                     }
