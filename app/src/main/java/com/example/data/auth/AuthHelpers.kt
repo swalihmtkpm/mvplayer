@@ -103,13 +103,21 @@ fun attemptAutoSignIn(
     }
 }
 
+fun resolveUserEmail(user: FirebaseUser?): String? {
+    if (user == null) return null
+    user.email?.takeIf { it.isNotBlank() }?.let { return it }
+    return user.providerData
+        .firstOrNull { !it.email.isNullOrBlank() }
+        ?.email
+}
+
 fun onGoogleSignInClicked(
     context: Context,
     credentialManager: CredentialManager,
-    onAuthSuccess: () -> Unit,
+    onAuthSuccess: (FirebaseUser?) -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
-    onAuthCancelled: () -> Unit = {}
+    onAuthCancelled: (String?) -> Unit = {}
 ) {
     val auth = safeFirebaseAuth(context) ?: run {
         onAuthError("Firebase is not configured in this APK. Add GOOGLE_SERVICES_JSON secret on GitHub and rebuild.")
@@ -132,14 +140,16 @@ fun onGoogleSignInClicked(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                onAuthSuccess()
+                val authResult = auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                val signedInUser = authResult.user ?: auth.currentUser
+                runCatching { signedInUser?.reload()?.await() }
+                onAuthSuccess(auth.currentUser ?: signedInUser)
             } else {
                 onAuthError("Unexpected credential type received.")
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            onAuthCancelled(e.localizedMessage ?: e.message)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -154,6 +164,38 @@ private fun resolveDefaultWebClientId(context: Context): String? {
     if (resId == 0) return null
     return try {
         context.getString(resId).takeIf { it.isNotBlank() }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+fun readApkSigningSha1(context: Context): String? {
+    return try {
+        val pm = context.packageManager
+        val certBytes = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(
+                context.packageName,
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            )
+            val signingInfo = info.signingInfo
+            val certs = if (signingInfo?.hasMultipleSigners() == true) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo?.signingCertificateHistory
+            }
+            certs?.firstOrNull()?.toByteArray()
+        } else {
+            @Suppress("DEPRECATION")
+            val info = pm.getPackageInfo(
+                context.packageName,
+                android.content.pm.PackageManager.GET_SIGNATURES
+            )
+            @Suppress("DEPRECATION")
+            info.signatures?.firstOrNull()?.toByteArray()
+        } ?: return null
+
+        val digest = java.security.MessageDigest.getInstance("SHA-1").digest(certBytes)
+        digest.joinToString(":") { "%02X".format(it) }
     } catch (_: Exception) {
         null
     }

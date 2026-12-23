@@ -196,25 +196,58 @@ fun MvNavApp(viewModel: MainViewModel) {
 
     val handleAdminSignIn: () -> Unit = {
         isAdminSigningIn = true
+        viewModel.setAdminAuthError(null)
         onGoogleSignInClicked(
             context = context,
             credentialManager = credentialManager,
             scope = scope,
-            onAuthSuccess = {
+            onAuthSuccess = { user ->
                 isAdminSigningIn = false
-                viewModel.notifyMessage("Admin Google account connected")
+                viewModel.refreshAdminUser()
+                val email = viewModel.resolveAdminEmail(user)
+                when {
+                    viewModel.isVerifiedCloudAdmin(user) -> {
+                        viewModel.setAdminAuthError(null)
+                        viewModel.notifyMessage("Verified admin connected: ${email ?: ""}")
+                    }
+                    email != null && !viewModel.isAuthorizedAdminEmail(user) -> {
+                        val msg = "Signed in as $email, which is not in the admin list (${MainViewModel.ADMIN_EMAILS_LABEL}). Switch account below."
+                        viewModel.setAdminAuthError(msg)
+                        viewModel.notifyMessage(msg)
+                    }
+                    email != null && user?.isEmailVerified != true -> {
+                        val msg = "Signed in as $email, but Firebase reports email_verified = false. Tap Re-check or verify this email in Google/Firebase."
+                        viewModel.setAdminAuthError(msg)
+                        viewModel.notifyMessage(msg)
+                    }
+                    else -> {
+                        val msg = "Google Sign-In completed, but no verified email was returned. Please try again."
+                        viewModel.setAdminAuthError(msg)
+                        viewModel.notifyMessage(msg)
+                    }
+                }
             },
             onAuthError = { msg ->
                 isAdminSigningIn = false
+                viewModel.setAdminAuthError("Sign-in error: $msg")
                 viewModel.notifyMessage(msg)
             },
-            onAuthCancelled = {
+            onAuthCancelled = { detail ->
                 isAdminSigningIn = false
+                val sha1 = com.example.data.auth.readApkSigningSha1(context)
+                val hint = if (sha1 != null) {
+                    "Sign-in cancelled${detail?.let { " ($it)" } ?: ""}. Register this APK SHA-1 in Firebase Console: $sha1"
+                } else {
+                    "Sign-in cancelled${detail?.let { " ($it)" } ?: ""}. Add this APK's SHA-1 fingerprint in Firebase Console."
+                }
+                viewModel.setAdminAuthError(hint)
+                viewModel.notifyMessage(hint)
             }
         )
     }
 
     val handleAdminSignOut: () -> Unit = {
+        viewModel.setAdminAuthError(null)
         signOutWithCleanup(context = context, credentialManager = credentialManager, scope = scope)
         viewModel.notifyMessage("Admin account signed out")
     }
@@ -403,7 +436,9 @@ fun MvNavApp(viewModel: MainViewModel) {
                             AdminScreen(
                                 adminState = adminState,
                                 isCloudConfigured = viewModel.isCloudConfigured,
-                                userEmail = adminUser?.email,
+                                userEmail = viewModel.resolveAdminEmail(adminUser),
+                                isUserEmailVerified = adminUser?.isEmailVerified == true,
+                                isAuthorizedAdminEmail = viewModel.isAuthorizedAdminEmail(adminUser),
                                 isCloudAdminAccount = viewModel.isVerifiedCloudAdmin(adminUser),
                                 isSigningIn = isAdminSigningIn,
                                 tracks = allTracks,
@@ -411,6 +446,7 @@ fun MvNavApp(viewModel: MainViewModel) {
                                 onClearError = viewModel::clearAdminError,
                                 onLock = viewModel::lockAdmin,
                                 onAdminSignIn = handleAdminSignIn,
+                                onRecheckVerification = { viewModel.refreshAdminUser(reloadFromServer = true) },
                                 onSignOut = handleAdminSignOut,
                                 onVerifyLink = viewModel::verifyAdminMediaLink,
                                 onClearLinkCheck = viewModel::clearLinkCheck,

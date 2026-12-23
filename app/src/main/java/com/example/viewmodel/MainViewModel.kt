@@ -8,6 +8,7 @@ import com.example.audio.PlaybackEngine
 import com.example.audio.PlaybackEngineHolder
 import com.example.audio.PlaybackUiState
 import com.example.data.auth.authStateFlow
+import com.example.data.auth.resolveUserEmail
 import com.example.data.local.MvPlayerRepository
 import com.example.data.model.MixerSettings
 import com.example.data.model.PlaylistUiItem
@@ -44,6 +45,7 @@ enum class LibraryFilter(val label: String) {
 data class AdminUiState(
     val isUnlocked: Boolean = false,
     val passcodeError: String? = null,
+    val authErrorMessage: String? = null,
     val isSaving: Boolean = false,
     val isCheckingLink: Boolean = false,
     val linkCheckMessage: String? = null,
@@ -61,12 +63,39 @@ class MainViewModel(
 
     val playbackEngine: PlaybackEngine = PlaybackEngineHolder.get(appContext)
 
-    val adminUser: StateFlow<FirebaseUser?> = (auth?.authStateFlow() ?: flowOf(null))
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), auth?.currentUser)
+    private val _adminUser = MutableStateFlow(auth?.currentUser)
+    val adminUser: StateFlow<FirebaseUser?> = _adminUser.asStateFlow()
+
+    fun resolveAdminEmail(user: FirebaseUser?): String? = resolveUserEmail(user)
 
     fun isVerifiedCloudAdmin(user: FirebaseUser?): Boolean {
-        val email = user?.email ?: return false
-        return ADMIN_EMAILS.any { it.equals(email, ignoreCase = true) } && user.isEmailVerified
+        val email = resolveUserEmail(user) ?: return false
+        return ADMIN_EMAILS.any { it.equals(email, ignoreCase = true) } && user?.isEmailVerified == true
+    }
+
+    fun isAuthorizedAdminEmail(user: FirebaseUser?): Boolean {
+        val email = resolveUserEmail(user) ?: return false
+        return ADMIN_EMAILS.any { it.equals(email, ignoreCase = true) }
+    }
+
+    fun refreshAdminUser(reloadFromServer: Boolean = false) {
+        val firebaseAuth = auth ?: return
+        val current = firebaseAuth.currentUser
+        _adminUser.value = current
+        if (reloadFromServer && current != null) {
+            viewModelScope.launch {
+                runCatching { current.reload() }
+                    .onSuccess { task ->
+                        task.addOnCompleteListener {
+                            _adminUser.value = firebaseAuth.currentUser
+                        }
+                    }
+            }
+        }
+    }
+
+    fun setAdminAuthError(message: String?) {
+        _adminState.update { it.copy(authErrorMessage = message) }
     }
 
     private val _searchQuery = MutableStateFlow("")
@@ -174,6 +203,13 @@ class MainViewModel(
     val playbackState: StateFlow<PlaybackUiState> = playbackEngine.state
 
     init {
+        if (auth != null) {
+            viewModelScope.launch {
+                auth.authStateFlow().collect { user ->
+                    _adminUser.value = user
+                }
+            }
+        }
         viewModelScope.launch {
             localRepository.mixerSettings.collect { settings ->
                 playbackEngine.applyMixerSettings(settings)

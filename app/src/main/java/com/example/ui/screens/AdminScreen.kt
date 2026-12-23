@@ -103,6 +103,8 @@ fun AdminScreen(
     adminState: AdminUiState,
     isCloudConfigured: Boolean,
     userEmail: String?,
+    isUserEmailVerified: Boolean,
+    isAuthorizedAdminEmail: Boolean,
     isCloudAdminAccount: Boolean,
     isSigningIn: Boolean,
     tracks: List<TrackItem>,
@@ -110,6 +112,7 @@ fun AdminScreen(
     onClearError: () -> Unit,
     onLock: () -> Unit,
     onAdminSignIn: () -> Unit,
+    onRecheckVerification: () -> Unit,
     onSignOut: () -> Unit,
     onVerifyLink: (String) -> Unit,
     onClearLinkCheck: () -> Unit,
@@ -130,11 +133,14 @@ fun AdminScreen(
             adminState = adminState,
             isCloudConfigured = isCloudConfigured,
             userEmail = userEmail,
+            isUserEmailVerified = isUserEmailVerified,
+            isAuthorizedAdminEmail = isAuthorizedAdminEmail,
             isCloudAdminAccount = isCloudAdminAccount,
             isSigningIn = isSigningIn,
             tracks = tracks,
             onLock = onLock,
             onAdminSignIn = onAdminSignIn,
+            onRecheckVerification = onRecheckVerification,
             onSignOut = onSignOut,
             onVerifyLink = onVerifyLink,
             onClearLinkCheck = onClearLinkCheck,
@@ -306,11 +312,14 @@ private fun AdminDashboardView(
     adminState: AdminUiState,
     isCloudConfigured: Boolean,
     userEmail: String?,
+    isUserEmailVerified: Boolean,
+    isAuthorizedAdminEmail: Boolean,
     isCloudAdminAccount: Boolean,
     isSigningIn: Boolean,
     tracks: List<TrackItem>,
     onLock: () -> Unit,
     onAdminSignIn: () -> Unit,
+    onRecheckVerification: () -> Unit,
     onSignOut: () -> Unit,
     onVerifyLink: (String) -> Unit,
     onClearLinkCheck: () -> Unit,
@@ -415,48 +424,156 @@ private fun AdminDashboardView(
                             modifier = Modifier.size(20.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
+                            val titleText = when {
+                                isCloudAdminAccount -> "Verified Cloud Admin"
+                                userEmail != null && !isAuthorizedAdminEmail -> "Wrong Account Signed In"
+                                userEmail != null && !isUserEmailVerified -> "Admin Email Not Verified"
+                                else -> "Admin Verification Required to Publish"
+                            }
+                            val subtitleText = when {
+                                isCloudAdminAccount ->
+                                    "${userEmail ?: ""} • Can publish & remove permanent catalog tracks"
+                                userEmail != null && !isAuthorizedAdminEmail ->
+                                    "Signed in as $userEmail. Only ${MainViewModel.ADMIN_EMAILS_LABEL} can post tracks."
+                                userEmail != null && !isUserEmailVerified ->
+                                    "Signed in as $userEmail, but Firebase has email_verified = false."
+                                else ->
+                                    "Listeners need no login. Connect ${MainViewModel.ADMIN_EMAILS_LABEL} below only when you want to publish or delete cloud tracks."
+                            }
                             Text(
-                                text = if (isCloudAdminAccount) "Verified Cloud Admin" else "Admin Verification Required to Publish",
+                                text = titleText,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = if (isCloudAdminAccount) OfflineEmerald else BoostAmber
                             )
                             Text(
-                                text = if (isCloudAdminAccount) {
-                                    "${userEmail ?: ""} • Can publish & remove permanent catalog tracks"
-                                } else {
-                                    "Listeners need no login. Connect ${MainViewModel.ADMIN_EMAILS_LABEL} below only when you want to publish or delete cloud tracks."
-                                },
+                                text = subtitleText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
                         }
                     }
                     if (!isCloudAdminAccount) {
-                        Button(
-                            onClick = onAdminSignIn,
-                            enabled = !isSigningIn,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("admin_google_sign_in_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MvElectricCyan,
-                                contentColor = ObsidianVoid
-                            )
+                        val apkSha1 = remember(context) {
+                            com.example.data.auth.readApkSigningSha1(context)
+                        }
+                        if (!adminState.authErrorMessage.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = DangerCoral.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, DangerCoral.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = DangerCoral,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = adminState.authErrorMessage,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = DangerCoral,
+                                        modifier = Modifier.testTag("admin_auth_error_banner")
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (isSigningIn) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    color = ObsidianVoid,
-                                    strokeWidth = 2.dp
+                            Button(
+                                onClick = onAdminSignIn,
+                                enabled = !isSigningIn,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("admin_google_sign_in_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MvElectricCyan,
+                                    contentColor = ObsidianVoid
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Connecting...")
-                            } else {
-                                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Sign in as Admin (Google)", style = MaterialTheme.typography.labelLarge)
+                            ) {
+                                if (isSigningIn) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        color = ObsidianVoid,
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Connecting...")
+                                } else {
+                                    Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (userEmail != null) "Switch Account" else "Sign in as Admin (Google)",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                            }
+                            if (userEmail != null && isAuthorizedAdminEmail && !isUserEmailVerified) {
+                                OutlinedButton(
+                                    onClick = onRecheckVerification,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("admin_recheck_button"),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, MvElectricCyan.copy(alpha = 0.65f))
+                                ) {
+                                    Text("Re-check", color = MvIceGlow, style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                        if (!apkSha1.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = ElevatedSlate.copy(alpha = 0.7f),
+                                border = BorderStroke(1.dp, CardStroke),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "APK SHA-1 (add in Firebase Console if sign-in cancels)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary
+                                        )
+                                        Text(
+                                            text = apkSha1,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = JetBrainsMonoFamily
+                                            ),
+                                            color = MvIceGlow,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(ClipboardManager::class.java)
+                                            cm?.setPrimaryClip(
+                                                android.content.ClipData.newPlainText("APK SHA-1", apkSha1)
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("admin_copy_sha1_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentPaste,
+                                            contentDescription = "Copy APK SHA-1",
+                                            tint = MvElectricCyan,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
