@@ -424,7 +424,7 @@ private fun AdminDashboardView(
                                 text = if (isCloudAdminAccount) {
                                     "${userEmail ?: ""} • Can publish & remove permanent catalog tracks"
                                 } else {
-                                    "Listeners need no login. Connect ${MainViewModel.ADMIN_EMAIL} below only when you want to publish or delete cloud tracks."
+                                    "Listeners need no login. Connect ${MainViewModel.ADMIN_EMAILS_LABEL} below only when you want to publish or delete cloud tracks."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary

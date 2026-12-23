@@ -122,6 +122,29 @@ test("Verified admin can create, update, and delete catalog tracks; unverified e
   }).firestore();
   await assertFails(spoofDb.collection("tracks").doc("track_spoof").set(validTrackPayload("spoof_uid")));
 
+  // Second verified admin (mswalihkpm@gmail.com) can also create, update, and delete catalog tracks
+  const secondAdminUid = "admin_swalih_2";
+  const secondAdminEmail = "mswalihkpm@gmail.com";
+  const secondAdminDb = testEnv.authenticatedContext(secondAdminUid, {
+    email: secondAdminEmail,
+    email_verified: true,
+  }).firestore();
+  await assertSucceeds(secondAdminDb.collection("tracks").doc("track_swalih").set(validTrackPayload(secondAdminUid)));
+  await assertSucceeds(
+    secondAdminDb.collection("tracks").doc("track_swalih").update({
+      title: "Swalih Updated Nasheed",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(secondAdminDb.collection("tracks").doc("track_swalih").delete());
+
+  // Unverified spoof of second admin must fail
+  const spoofSecondDb = testEnv.authenticatedContext("spoof_uid_2", {
+    email: secondAdminEmail,
+    email_verified: false,
+  }).firestore();
+  await assertFails(spoofSecondDb.collection("tracks").doc("track_spoof_2").set(validTrackPayload("spoof_uid_2")));
+
   await assertSucceeds(adminDb.collection("tracks").doc("track_1").delete());
 });
 

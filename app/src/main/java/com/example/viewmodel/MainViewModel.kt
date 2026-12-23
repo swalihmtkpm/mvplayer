@@ -65,7 +65,8 @@ class MainViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), auth?.currentUser)
 
     fun isVerifiedCloudAdmin(user: FirebaseUser?): Boolean {
-        return user?.email.equals(ADMIN_EMAIL, ignoreCase = true) && user?.isEmailVerified == true
+        val email = user?.email ?: return false
+        return ADMIN_EMAILS.any { it.equals(email, ignoreCase = true) } && user.isEmailVerified
     }
 
     private val _searchQuery = MutableStateFlow("")
@@ -441,7 +442,7 @@ class MainViewModel(
             return
         }
         if (!isVerifiedCloudAdmin(firebaseAuth.currentUser)) {
-            emitMessage("Sign in as Admin ($ADMIN_EMAIL) inside this panel to post tracks.")
+            emitMessage("Sign in as Admin ($ADMIN_EMAILS_LABEL) inside this panel to post tracks.")
             return
         }
         if (title.trim().isEmpty()) {
@@ -474,7 +475,7 @@ class MainViewModel(
                             val message = error.message ?: "Could not post to cloud."
                             emitMessage(
                                 if (message.contains("PERMISSION_DENIED", ignoreCase = true)) {
-                                    "Only the verified admin account ($ADMIN_EMAIL) can post cloud tracks."
+                                    "Only verified admin accounts ($ADMIN_EMAILS_LABEL) can post cloud tracks."
                                 } else message
                             )
                         }
@@ -499,7 +500,7 @@ class MainViewModel(
             return
         }
         if (!isVerifiedCloudAdmin(firebaseAuth.currentUser)) {
-            emitMessage("Sign in as Admin ($ADMIN_EMAIL) inside this panel to update tracks.")
+            emitMessage("Sign in as Admin ($ADMIN_EMAILS_LABEL) inside this panel to update tracks.")
             return
         }
         if (title.trim().isEmpty()) {
@@ -523,7 +524,7 @@ class MainViewModel(
                             val message = error.message ?: "Could not update track."
                             emitMessage(
                                 if (message.contains("PERMISSION_DENIED", ignoreCase = true)) {
-                                    "Only the verified admin account ($ADMIN_EMAIL) can update cloud tracks."
+                                    "Only verified admin accounts ($ADMIN_EMAILS_LABEL) can update cloud tracks."
                                 } else message
                             )
                         }
@@ -542,7 +543,7 @@ class MainViewModel(
             return
         }
         if (!isVerifiedCloudAdmin(firebaseAuth.currentUser)) {
-            emitMessage("Sign in as Admin ($ADMIN_EMAIL) inside this panel to delete tracks.")
+            emitMessage("Sign in as Admin ($ADMIN_EMAILS_LABEL) inside this panel to delete tracks.")
             return
         }
         viewModelScope.launch {
@@ -557,7 +558,7 @@ class MainViewModel(
                     val message = error.message ?: "Could not delete track."
                     emitMessage(
                         if (message.contains("PERMISSION_DENIED", ignoreCase = true)) {
-                            "Only the verified admin account ($ADMIN_EMAIL) can delete cloud tracks."
+                            "Only verified admin accounts ($ADMIN_EMAILS_LABEL) can delete cloud tracks."
                         } else message
                     )
                 }
@@ -572,7 +573,11 @@ class MainViewModel(
 
     companion object {
         private const val TAG = "MainViewModel"
-        const val ADMIN_EMAIL = "sabithvy10@gmail.com"
+        val ADMIN_EMAILS: Set<String> = setOf(
+            "sabithvy10@gmail.com",
+            "mswalihkpm@gmail.com"
+        )
+        const val ADMIN_EMAILS_LABEL = "sabithvy10@gmail.com or mswalihkpm@gmail.com"
         private val ADMIN_PASSCODE_SHA256: ByteArray = sha256("ishq786")
 
         private fun sha256(input: String): ByteArray {
