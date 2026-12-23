@@ -47,6 +47,9 @@ class MvPlayerRepository(
 
     fun hasOfflineFile(path: String?): Boolean = storage.fileExists(path)
 
+    suspend fun verifyMediaLink(rawUrl: String): Result<MediaLinkCheckResult> =
+        storage.verifyMediaLink(rawUrl)
+
     // Device-local playlists (zero login required)
     suspend fun createPlaylist(name: String) {
         val clean = name.trim()

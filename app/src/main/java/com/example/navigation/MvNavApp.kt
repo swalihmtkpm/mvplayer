@@ -402,6 +402,7 @@ fun MvNavApp(viewModel: MainViewModel) {
                         composable(MvDestination.Admin.route) {
                             AdminScreen(
                                 adminState = adminState,
+                                isCloudConfigured = viewModel.isCloudConfigured,
                                 userEmail = adminUser?.email,
                                 isCloudAdminAccount = viewModel.isVerifiedCloudAdmin(adminUser),
                                 isSigningIn = isAdminSigningIn,
@@ -411,7 +412,10 @@ fun MvNavApp(viewModel: MainViewModel) {
                                 onLock = viewModel::lockAdmin,
                                 onAdminSignIn = handleAdminSignIn,
                                 onSignOut = handleAdminSignOut,
+                                onVerifyLink = viewModel::verifyAdminMediaLink,
+                                onClearLinkCheck = viewModel::clearLinkCheck,
                                 onAddCloudTrack = viewModel::addCloudTrackFromAdmin,
+                                onUpdateCloudTrack = viewModel::updateCloudTrackFromAdmin,
                                 onDeleteCloudTrack = viewModel::deleteCloudTrackFromAdmin
                             )
                         }

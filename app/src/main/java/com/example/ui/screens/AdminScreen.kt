@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,9 +26,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AddCircle
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -59,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -85,12 +93,15 @@ import com.example.ui.theme.OfflineEmerald
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.util.MediaUrlResolution
+import com.example.util.MediaUrlResolver
 import com.example.viewmodel.AdminUiState
 import com.example.viewmodel.MainViewModel
 
 @Composable
 fun AdminScreen(
     adminState: AdminUiState,
+    isCloudConfigured: Boolean,
     userEmail: String?,
     isCloudAdminAccount: Boolean,
     isSigningIn: Boolean,
@@ -100,7 +111,10 @@ fun AdminScreen(
     onLock: () -> Unit,
     onAdminSignIn: () -> Unit,
     onSignOut: () -> Unit,
+    onVerifyLink: (String) -> Unit,
+    onClearLinkCheck: () -> Unit,
     onAddCloudTrack: (title: String, streamUrl: String, isVideo: Boolean, onDone: () -> Unit) -> Unit,
+    onUpdateCloudTrack: (trackId: String, title: String, streamUrl: String, isVideo: Boolean, onDone: () -> Unit) -> Unit,
     onDeleteCloudTrack: (TrackItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -113,7 +127,8 @@ fun AdminScreen(
         )
     } else {
         AdminDashboardView(
-            isSaving = adminState.isSaving,
+            adminState = adminState,
+            isCloudConfigured = isCloudConfigured,
             userEmail = userEmail,
             isCloudAdminAccount = isCloudAdminAccount,
             isSigningIn = isSigningIn,
@@ -121,7 +136,10 @@ fun AdminScreen(
             onLock = onLock,
             onAdminSignIn = onAdminSignIn,
             onSignOut = onSignOut,
+            onVerifyLink = onVerifyLink,
+            onClearLinkCheck = onClearLinkCheck,
             onAddCloudTrack = onAddCloudTrack,
+            onUpdateCloudTrack = onUpdateCloudTrack,
             onDeleteCloudTrack = onDeleteCloudTrack,
             modifier = modifier
         )
@@ -285,7 +303,8 @@ private fun AdminLockView(
 
 @Composable
 private fun AdminDashboardView(
-    isSaving: Boolean,
+    adminState: AdminUiState,
+    isCloudConfigured: Boolean,
     userEmail: String?,
     isCloudAdminAccount: Boolean,
     isSigningIn: Boolean,
@@ -293,14 +312,23 @@ private fun AdminDashboardView(
     onLock: () -> Unit,
     onAdminSignIn: () -> Unit,
     onSignOut: () -> Unit,
+    onVerifyLink: (String) -> Unit,
+    onClearLinkCheck: () -> Unit,
     onAddCloudTrack: (title: String, streamUrl: String, isVideo: Boolean, onDone: () -> Unit) -> Unit,
+    onUpdateCloudTrack: (trackId: String, title: String, streamUrl: String, isVideo: Boolean, onDone: () -> Unit) -> Unit,
     onDeleteCloudTrack: (TrackItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var isVideoMode by remember { mutableStateOf(false) }
     var trackName by remember { mutableStateOf("") }
     var streamUrl by remember { mutableStateOf("") }
+    var editTarget by remember { mutableStateOf<TrackItem?>(null) }
     var deleteTarget by remember { mutableStateOf<TrackItem?>(null) }
+
+    val linkResolution = remember(streamUrl) {
+        if (streamUrl.isBlank()) null else MediaUrlResolver.resolve(streamUrl)
+    }
 
     val audioCount = tracks.count { !it.isVideo }
     val videoCount = tracks.count { it.isVideo }
@@ -449,7 +477,7 @@ private fun AdminDashboardView(
             }
         }
 
-        // Publish to Cloud Card
+        // Upload & Post via Google Drive Link Card
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -459,7 +487,7 @@ private fun AdminDashboardView(
             ) {
                 Column(
                     modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(
@@ -469,11 +497,13 @@ private fun AdminDashboardView(
                             modifier = Modifier.size(22.dp)
                         )
                         Text(
-                            text = "Publish to Cloud",
+                            text = "Upload & Post Track",
                             style = MaterialTheme.typography.titleLarge,
                             color = TextPrimary
                         )
                     }
+
+                    DriveUploadGuideCard()
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -522,17 +552,42 @@ private fun AdminDashboardView(
 
                     OutlinedTextField(
                         value = streamUrl,
-                        onValueChange = { streamUrl = it },
-                        label = { Text("HTTPS Media URL") },
+                        onValueChange = {
+                            streamUrl = it
+                            if (adminState.linkCheckMessage != null) onClearLinkCheck()
+                        },
+                        label = { Text("Google Drive or Direct HTTPS Link") },
                         placeholder = {
                             Text(
-                                if (isVideoMode) "https://archive.org/.../nasheed.mp4"
-                                else "https://archive.org/.../nasheed.mp3",
+                                "https://drive.google.com/file/d/.../view?usp=sharing",
                                 color = TextMuted
                             )
                         },
                         leadingIcon = {
                             Icon(Icons.Rounded.Link, contentDescription = null, tint = MvElectricCyan)
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                    val clipText = cm?.primaryClip
+                                        ?.getItemAt(0)
+                                        ?.coerceToText(context)
+                                        ?.toString()
+                                        ?.trim()
+                                    if (!clipText.isNullOrEmpty()) {
+                                        streamUrl = clipText
+                                        onClearLinkCheck()
+                                    }
+                                },
+                                modifier = Modifier.testTag("admin_paste_url_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentPaste,
+                                    contentDescription = "Paste link from clipboard",
+                                    tint = MvElectricCyan
+                                )
+                            }
                         },
                         singleLine = true,
                         modifier = Modifier
@@ -550,16 +605,129 @@ private fun AdminDashboardView(
                         )
                     )
 
-                    Text(
-                        text = "Tip: Upload large MP3 / HD MP4 files free on Archive.org or Cloudflare R2, then paste the direct https:// link above. Nothing saves on users' phones until they tap Download.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
+                    if (linkResolution != null) {
+                        ResolvedLinkStatusBadge(resolution = linkResolution)
+                    }
 
-                    val canSubmit = trackName.isNotBlank() &&
-                        streamUrl.trim().startsWith("https://", ignoreCase = true) &&
+                    adminState.linkCheckMessage?.let { msg ->
+                        val ok = adminState.linkCheckSuccess == true
+                        val tint = if (ok) OfflineEmerald else DangerCoral
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = tint.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, tint.copy(alpha = 0.4f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = tint,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tint,
+                                    modifier = Modifier.testTag("admin_link_check_message")
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { onVerifyLink(streamUrl) },
+                        enabled = streamUrl.isNotBlank() && !adminState.isCheckingLink && !adminState.isSaving,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("admin_verify_link_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (linkResolution is MediaUrlResolution.Valid) MvElectricCyan.copy(alpha = 0.65f) else CardStroke
+                        )
+                    ) {
+                        if (adminState.isCheckingLink) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = MvElectricCyan,
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Verifying Link...", color = MvElectricCyan, style = MaterialTheme.typography.labelLarge)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.FactCheck,
+                                contentDescription = null,
+                                tint = if (streamUrl.isNotBlank()) MvElectricCyan else TextMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Verify Drive / Media Link",
+                                color = if (streamUrl.isNotBlank()) MvIceGlow else TextMuted,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+
+                    if (!isCloudConfigured) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = DangerCoral.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, DangerCoral.copy(alpha = 0.4f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudOff,
+                                    contentDescription = null,
+                                    tint = DangerCoral,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Cloud database missing in this APK. Add GOOGLE_SERVICES_JSON secret in GitHub and rebuild to enable posting.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = DangerCoral
+                                )
+                            }
+                        }
+                    } else if (!isCloudAdminAccount) {
+                        Button(
+                            onClick = onAdminSignIn,
+                            enabled = !isSigningIn,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("admin_post_signin_button"),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BoostAmber,
+                                contentColor = ObsidianVoid
+                            )
+                        ) {
+                            Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Sign in as Admin to Enable Post",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+
+                    val isLinkValid = linkResolution is MediaUrlResolution.Valid
+                    val canSubmit = isCloudConfigured &&
                         isCloudAdminAccount &&
-                        !isSaving
+                        !adminState.isSaving
 
                     Button(
                         onClick = {
@@ -575,25 +743,25 @@ private fun AdminDashboardView(
                             .testTag("admin_submit_track_button"),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MvElectricCyan,
-                            contentColor = ObsidianVoid,
+                            containerColor = if (trackName.isNotBlank() && isLinkValid) MvElectricCyan else MvOceanBlue,
+                            contentColor = if (trackName.isNotBlank() && isLinkValid) ObsidianVoid else MvIceGlow,
                             disabledContainerColor = CardStroke,
                             disabledContentColor = TextMuted
                         )
                     ) {
-                        if (isSaving) {
+                        if (adminState.isSaving) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(20.dp),
                                 color = ObsidianVoid,
                                 strokeWidth = 2.5.dp
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Publishing...", style = MaterialTheme.typography.labelLarge)
+                            Text("Posting to Cloud...", style = MaterialTheme.typography.labelLarge)
                         } else {
                             Icon(Icons.Rounded.AddCircle, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (isVideoMode) "Publish HD MP4 to Cloud" else "Publish Audio to Cloud",
+                                text = if (isVideoMode) "Post HD MP4 to Cloud" else "Post Audio to Cloud",
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
@@ -683,6 +851,16 @@ private fun AdminDashboardView(
                             }
                         }
                         IconButton(
+                            onClick = { editTarget = track },
+                            modifier = Modifier.testTag("admin_edit_track_${track.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Edit cloud track",
+                                tint = MvElectricCyan
+                            )
+                        }
+                        IconButton(
                             onClick = { deleteTarget = track },
                             modifier = Modifier.testTag("admin_delete_track_${track.id}")
                         ) {
@@ -696,6 +874,19 @@ private fun AdminDashboardView(
                 }
             }
         }
+    }
+
+    editTarget?.let { target ->
+        EditCloudTrackDialog(
+            track = target,
+            isSaving = adminState.isSaving,
+            onDismiss = { editTarget = null },
+            onSave = { trackId, newTitle, newUrl, newIsVideo ->
+                onUpdateCloudTrack(trackId, newTitle, newUrl, newIsVideo) {
+                    editTarget = null
+                }
+            }
+        )
     }
 
     deleteTarget?.let { target ->
@@ -760,7 +951,7 @@ private fun AdminStatChip(
 }
 
 @Composable
-private fun ModeSelectPill(
+internal fun ModeSelectPill(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     selected: Boolean,

@@ -44,7 +44,10 @@ enum class LibraryFilter(val label: String) {
 data class AdminUiState(
     val isUnlocked: Boolean = false,
     val passcodeError: String? = null,
-    val isSaving: Boolean = false
+    val isSaving: Boolean = false,
+    val isCheckingLink: Boolean = false,
+    val linkCheckMessage: String? = null,
+    val linkCheckSuccess: Boolean? = null
 )
 
 class MainViewModel(
@@ -385,6 +388,50 @@ class MainViewModel(
         emitMessage("Admin Panel locked")
     }
 
+    fun clearLinkCheck() {
+        _adminState.update { it.copy(linkCheckMessage = null, linkCheckSuccess = null) }
+    }
+
+    fun verifyAdminMediaLink(rawUrl: String) {
+        if (!_adminState.value.isUnlocked) return
+        val resolution = com.example.util.MediaUrlResolver.resolve(rawUrl)
+        if (resolution is com.example.util.MediaUrlResolution.Invalid) {
+            _adminState.update {
+                it.copy(
+                    isCheckingLink = false,
+                    linkCheckSuccess = false,
+                    linkCheckMessage = resolution.message
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _adminState.update {
+                it.copy(isCheckingLink = true, linkCheckSuccess = null, linkCheckMessage = null)
+            }
+            localRepository.verifyMediaLink(rawUrl)
+                .onSuccess { check ->
+                    val sizePart = if (check.contentLengthBytes > 0L) {
+                        " • ${com.example.util.Formatters.formatFileSize(check.contentLengthBytes)}"
+                    } else ""
+                    val extPart = check.suggestedExtension?.uppercase()?.let { " • $it" }.orEmpty()
+                    val msg = "${check.source.label} link verified & ready to post$extPart$sizePart"
+                    _adminState.update {
+                        it.copy(isCheckingLink = false, linkCheckSuccess = true, linkCheckMessage = msg)
+                    }
+                }
+                .onFailure { error ->
+                    _adminState.update {
+                        it.copy(
+                            isCheckingLink = false,
+                            linkCheckSuccess = false,
+                            linkCheckMessage = error.message ?: "Could not reach that link."
+                        )
+                    }
+                }
+        }
+    }
+
     fun addCloudTrackFromAdmin(title: String, streamUrl: String, isVideo: Boolean, onSuccess: () -> Unit) {
         if (!_adminState.value.isUnlocked) return
         val repo = cloudRepository
@@ -394,28 +441,95 @@ class MainViewModel(
             return
         }
         if (!isVerifiedCloudAdmin(firebaseAuth.currentUser)) {
-            emitMessage("Sign in as Admin ($ADMIN_EMAIL) inside this panel to publish tracks.")
+            emitMessage("Sign in as Admin ($ADMIN_EMAIL) inside this panel to post tracks.")
             return
         }
-        viewModelScope.launch {
-            _adminState.update { it.copy(isSaving = true) }
-            repo.addCloudTrack(title, streamUrl, isVideo)
-                .onSuccess {
-                    emitMessage(
-                        if (isVideo) "Published HD MP4 permanently: ${title.trim()}"
-                        else "Published audio permanently: ${title.trim()}"
-                    )
-                    onSuccess()
+        if (title.trim().isEmpty()) {
+            emitMessage("Enter a track title before posting.")
+            return
+        }
+        when (val resolution = com.example.util.MediaUrlResolver.resolve(streamUrl)) {
+            is com.example.util.MediaUrlResolution.Invalid -> {
+                _adminState.update {
+                    it.copy(linkCheckSuccess = false, linkCheckMessage = resolution.message)
                 }
-                .onFailure { error ->
-                    val message = error.message ?: "Could not publish to cloud."
-                    emitMessage(
-                        if (message.contains("PERMISSION_DENIED", ignoreCase = true)) {
-                            "Only the verified admin account ($ADMIN_EMAIL) can add cloud tracks."
-                        } else message
-                    )
+                emitMessage(resolution.message)
+                return
+            }
+            is com.example.util.MediaUrlResolution.Valid -> {
+                viewModelScope.launch {
+                    _adminState.update { it.copy(isSaving = true) }
+                    repo.addCloudTrack(title, resolution.resolved.directUrl, isVideo)
+                        .onSuccess {
+                            _adminState.update {
+                                it.copy(linkCheckSuccess = null, linkCheckMessage = null)
+                            }
+                            emitMessage(
+                                if (isVideo) "Posted HD MP4 to cloud: ${title.trim()}"
+                                else "Posted audio to cloud: ${title.trim()}"
+                            )
+                            onSuccess()
+                        }
+                        .onFailure { error ->
+                            val message = error.message ?: "Could not post to cloud."
+                            emitMessage(
+                                if (message.contains("PERMISSION_DENIED", ignoreCase = true)) {
+                                    "Only the verified admin account ($ADMIN_EMAIL) can post cloud tracks."
+                                } else message
+                            )
+                        }
+                    _adminState.update { it.copy(isSaving = false) }
                 }
-            _adminState.update { it.copy(isSaving = false) }
+            }
+        }
+    }
+
+    fun updateCloudTrackFromAdmin(
+        trackId: String,
+        title: String,
+        streamUrl: String,
+        isVideo: Boolean,
+        onSuccess: () -> Unit
+    ) {
+        if (!_adminState.value.isUnlocked) return
+        val repo = cloudRepository
+        val firebaseAuth = auth
+        if (repo == null || firebaseAuth == null) {
+            emitMessage("Cloud is not connected in this APK. Add GOOGLE_SERVICES_JSON secret on GitHub and rebuild.")
+            return
+        }
+        if (!isVerifiedCloudAdmin(firebaseAuth.currentUser)) {
+            emitMessage("Sign in as Admin ($ADMIN_EMAIL) inside this panel to update tracks.")
+            return
+        }
+        if (title.trim().isEmpty()) {
+            emitMessage("Enter a track title before saving.")
+            return
+        }
+        when (val resolution = com.example.util.MediaUrlResolver.resolve(streamUrl)) {
+            is com.example.util.MediaUrlResolution.Invalid -> {
+                emitMessage(resolution.message)
+                return
+            }
+            is com.example.util.MediaUrlResolution.Valid -> {
+                viewModelScope.launch {
+                    _adminState.update { it.copy(isSaving = true) }
+                    repo.updateCloudTrack(trackId, title, resolution.resolved.directUrl, isVideo)
+                        .onSuccess {
+                            emitMessage("Updated cloud track: ${title.trim()}")
+                            onSuccess()
+                        }
+                        .onFailure { error ->
+                            val message = error.message ?: "Could not update track."
+                            emitMessage(
+                                if (message.contains("PERMISSION_DENIED", ignoreCase = true)) {
+                                    "Only the verified admin account ($ADMIN_EMAIL) can update cloud tracks."
+                                } else message
+                            )
+                        }
+                    _adminState.update { it.copy(isSaving = false) }
+                }
+            }
         }
     }
 

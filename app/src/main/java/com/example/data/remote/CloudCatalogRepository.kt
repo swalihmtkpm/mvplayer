@@ -85,10 +85,10 @@ class CloudCatalogRepository(
         return try {
             val uid = requireUserId()
             val cleanTitle = title.trim()
-            val cleanUrl = streamUrl.trim()
             require(cleanTitle.length in 1..120) { "Track name must be 1 to 120 characters." }
-            require(cleanUrl.startsWith("https://", ignoreCase = true) && cleanUrl.length in 10..2048) {
-                "Stream URL must start with https://"
+            val resolvedUrl = when (val res = com.example.util.MediaUrlResolver.resolve(streamUrl)) {
+                is com.example.util.MediaUrlResolution.Valid -> res.resolved.directUrl
+                is com.example.util.MediaUrlResolution.Invalid -> throw IllegalArgumentException(res.message)
             }
 
             val docRef = db.collection("tracks").document()
@@ -96,7 +96,7 @@ class CloudCatalogRepository(
             val payload = mapOf(
                 "title" to cleanTitle,
                 "mediaType" to if (isVideo) "VIDEO" else "AUDIO",
-                "streamUrl" to cleanUrl,
+                "streamUrl" to resolvedUrl,
                 "accentIndex" to (abs(cleanTitle.hashCode()) % 6).toLong(),
                 "visibility" to "catalog",
                 "createdByUid" to uid,
@@ -109,6 +109,42 @@ class CloudCatalogRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateCloudTrack(
+        trackId: String,
+        title: String,
+        streamUrl: String,
+        isVideo: Boolean
+    ): Result<Unit> {
+        val docPath = "tracks/$trackId"
+        return try {
+            requireUserId()
+            require(trackId.isNotBlank()) { "Track ID must not be blank." }
+            val cleanTitle = title.trim()
+            require(cleanTitle.length in 1..120) { "Track name must be 1 to 120 characters." }
+            val resolvedUrl = when (val res = com.example.util.MediaUrlResolver.resolve(streamUrl)) {
+                is com.example.util.MediaUrlResolution.Valid -> res.resolved.directUrl
+                is com.example.util.MediaUrlResolution.Invalid -> throw IllegalArgumentException(res.message)
+            }
+
+            db.collection("tracks").document(trackId)
+                .update(
+                    mapOf(
+                        "title" to cleanTitle,
+                        "mediaType" to if (isVideo) "VIDEO" else "AUDIO",
+                        "streamUrl" to resolvedUrl,
+                        "accentIndex" to (abs(cleanTitle.hashCode()) % 6).toLong(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }
